@@ -29,6 +29,9 @@ input[type=text]{box-sizing:border-box;width:100%;font:inherit;color:inherit;bac
 .preset>div:first-child{display:flex;gap:8px;align-items:center}
 .preset .name{flex:1;text-align:left;border-radius:12px;overflow-wrap:anywhere}
 .on{background:#d28a45;color:#171512}
+#recGo{display:block;width:100%;padding:18px;font-size:1.2rem;font-weight:700}
+meter{width:100%;height:18px}
+#recWave{width:100%;height:110px;touch-action:none;background:#211e1a;border-radius:12px}
 p.hint{opacity:.7;font-size:.85rem;text-align:center}
 html{background:#171512}
 body>main,#panelBody{padding:calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left))}
@@ -39,7 +42,7 @@ body>main,#panelBody{padding:calc(16px + env(safe-area-inset-top)) calc(16px + e
 <p id="preview" class="hint">Bleibt dieser Text stehen, zeigt dein Gerät nur eine Vorschau. Dann gibt es keinen Ton: Bitte in einem Browser öffnen.</p>
 <div id="tracks"></div>
 <p class="hint">Wellenring oder Außenring antippen: Punkt setzen, Punkt antippen: entfernen. Mitte antippen: an oder aus. Waagrecht wischen: Lautstärke. Lang drücken: Einstellungen.</p>
-<div class="row"><button id="add">＋ Spur</button><select id="key" aria-label="Tonart"></select><select id="scale" aria-label="Tonleiter"></select></div>
+<div class="row"><button id="rec" disabled>● Aufnehmen</button><button id="add">＋ Spur</button><select id="key" aria-label="Tonart"></select><select id="scale" aria-label="Tonleiter"></select></div>
 <label for="vol">Lautstärke gesamt</label><input id="vol" type="range" min="0" max="100" value="65">
 <label for="tempo">Tempo: <b id="tempoV"></b></label><input id="tempo" type="range" min="0" max="10" step="1" value="5">
 <label for="fade">Verblassen je Wiederholung</label><input id="fade" type="range" min="0" max="30" value="10">
@@ -389,7 +392,7 @@ function stop(){
 }
 $("play").onclick=()=>playing?stop():start();
 $("restart").onclick=()=>{stop();start()};
-document.addEventListener("visibilitychange",()=>{if(!playing)return;ctx.resume().catch(()=>{});keeper&&keeper.play().catch(()=>{});tick();if(!document.hidden)wake()});
+document.addEventListener("visibilitychange",()=>{if(!playing||recorder)return;ctx.resume().catch(()=>{});keeper&&keeper.play().catch(()=>{});tick();if(!document.hidden)wake()});
 const setVol=()=>{if(out)out.gain.value=Math.pow($("vol").value/100,2)*2};
 /* ===== Auslösepunkte ===== */
 function toggle(t,frac){
@@ -741,6 +744,156 @@ async function openPresets(view={},message=""){
 }
 $("presets").onclick=()=>openPresets();
 
+/* ===== Aufnahme: Mikrofon oder angeschlossene Tonquelle wird zu einem neuen Kreis ===== */
+const REC_MAX=30,LOOP_MAX=12;
+let recorder=null,recDevice="";
+const session=type=>{try{if(navigator.audioSession)navigator.audioSession.type=type}catch(e){}};
+// Stille vorne und hinten abschneiden, auf eine Spur zusammenlegen; null, wenn nichts ankam
+function trimSilence(buf){
+  const sr=buf.sampleRate,d=new Float32Array(buf.length);
+  const chans=[...Array(buf.numberOfChannels).keys()].map(c=>buf.getChannelData(c));
+  for(const c of chans)for(let i=0;i<d.length;i++)d[i]+=c[i]/chans.length;
+  const step=Math.round(sr*.01),level=[];
+  for(let o=0;o<d.length;o+=step){let x=0,n=Math.min(step,d.length-o);for(let i=o;i<o+n;i++)x+=d[i]*d[i];level.push(Math.sqrt(x/n))}
+  const top=Math.max(0,...level);if(top<.004)return null;
+  const floor=[...level].sort((a,b)=>a-b)[Math.floor(level.length*.1)],limit=Math.max(top*.06,Math.min(floor*2.5,top*.3));
+  const first=level.findIndex(v=>v>limit);let last=level.length-1;while(level[last]<=limit)last--;
+  return{data:d.slice(Math.max(0,first*step-Math.round(sr*.03)),Math.min(d.length,(last+1)*step+Math.round(sr*.2))),sr};
+}
+function wav(data,sr){
+  const n=data.length,v=new DataView(new ArrayBuffer(44+n*2)),w=(o,t)=>[...t].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  w(0,"RIFF");v.setUint32(4,36+n*2,true);w(8,"WAVEfmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,"data");v.setUint32(40,n*2,true);
+  const f=Math.min(Math.round(sr*.008),n>>2); // kurze Blenden gegen Knackser
+  for(let i=0;i<n;i++){const g=Math.min(1,i/f,(n-1-i)/f);v.setInt16(44+i*2,Math.max(-1,Math.min(1,data[i]*g))*32767,true)}
+  return new Blob([v.buffer],{type:"audio/wav"});
+}
+async function openRecorder(){
+  if(recorder)return;
+  const r=recorder={stream:null,ac:null,media:null,timer:0,raf:0,src:null,closed:false};
+  const wasPlaying=playing;
+  if(wasPlaying){ctx.suspend().catch(()=>{});keepAlive(false)} // sonst nimmt das Mikrofon die Schleifen mit auf
+  const button=(text,onclick,props={})=>el("button",{textContent:text,onclick,...props});
+  const note=el("p",{className:"hint"});note.setAttribute("aria-live","polite");
+  const body=el("div");
+  const release=()=>{
+    cancelAnimationFrame(r.raf);clearTimeout(r.timer);
+    if(r.media){r.media.onstop=null;if(r.media.state!=="inactive")r.media.stop();r.media=null}
+    r.stream?.getTracks().forEach(t=>t.stop());r.stream=null;
+  };
+  const hush=()=>{try{r.src?.stop()}catch(e){}r.src=null};
+  const close=()=>{
+    r.closed=true;release();hush();r.ac?.close().catch(()=>{});recorder=null;session("playback");$("panel").hidden=true;
+    if(wasPlaying&&playing){ctx.resume().catch(()=>{});keepAlive(true)}
+  };
+  $("panelBody").replaceChildren(el("h2",{textContent:"Aufnehmen"}),body,note,el("p",{className:"row"},button("Abbrechen",close)));
+  $("panel").hidden=false;
+  r.ac=new (window.AudioContext||window.webkitAudioContext)();
+
+  async function listen(){ // Eingang öffnen und Pegel zeigen
+    release();hush();body.replaceChildren();note.textContent="Eingang wird geöffnet …";
+    session("play-and-record");
+    const audio={echoCancellation:false,noiseSuppression:false,autoGainControl:false};
+    let stream;
+    try{
+      try{stream=await navigator.mediaDevices.getUserMedia({audio:recDevice?{...audio,deviceId:{exact:recDevice}}:audio})}
+      catch(e){if(!recDevice)throw e;recDevice="";stream=await navigator.mediaDevices.getUserMedia({audio})}
+    }catch(e){
+      note.textContent=location.hostname.includes("claude")?"Innerhalb von Claude geht das Mikrofon nicht. Bitte die App vom Home-Bildschirm benutzen."
+        :"Kein Zugriff auf das Mikrofon. Bitte in den Einstellungen erlauben und noch einmal versuchen.";
+      return;
+    }
+    if(r.closed){stream.getTracks().forEach(t=>t.stop());return}
+    r.stream=stream;r.ac.resume().catch(()=>{});
+    let devices=[];try{devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==="audioinput"&&d.deviceId)}catch(e){}
+    if(r.closed)return;
+    const meter=el("meter",{min:0,max:1,low:.05,high:.9,optimum:.5,value:0}),an=r.ac.createAnalyser(),data=new Float32Array(an.fftSize);
+    r.ac.createMediaStreamSource(stream).connect(an);
+    let began=0;
+    const clockText=el("p",{className:"hint"});
+    const frame=()=>{
+      an.getFloatTimeDomainData(data);let m=0;for(const v of data)m=Math.max(m,Math.abs(v));meter.value=Math.sqrt(m);
+      if(began)clockText.textContent="Läuft: "+((performance.now()-began)/1000).toFixed(1).replace(".",",")+" Sekunden";
+      r.raf=requestAnimationFrame(frame);
+    };
+    const go=button("● Aufnahme starten",()=>{
+      if(r.media){r.media.stop();return}
+      const chunks=[];
+      try{r.media=new MediaRecorder(stream)}catch(e){note.textContent="Dieser Browser kann nicht aufnehmen.";return}
+      r.media.ondataavailable=e=>chunks.push(e.data);
+      r.media.onstop=async()=>{
+        const type=r.media.mimeType;r.media=null;release();session("playback");body.replaceChildren();note.textContent="Wird verarbeitet …";
+        let cut=null;
+        try{cut=trimSilence(await new OfflineAudioContext(1,1,44100).decodeAudioData(await new Blob(chunks,{type}).arrayBuffer()))}
+        catch(e){if(!r.closed)review(null,"Die Aufnahme ließ sich nicht lesen.");return}
+        if(!r.closed)review(cut,"Es kam nichts an. Bitte Eingang und Pegel prüfen.");
+      };
+      r.media.start();began=performance.now();go.textContent="■ Aufnahme stoppen";go.className="on";
+      r.timer=setTimeout(()=>r.media?.stop(),REC_MAX*1000);
+    },{id:"recGo"});
+    const parts=[];
+    if(devices.length>1){
+      const current=stream.getAudioTracks()[0].getSettings().deviceId;
+      parts.push(select("Eingang",devices.map((d,i)=>[d.deviceId,d.label||"Eingang "+(i+1)]),current,v=>{recDevice=v;listen()}));
+    }
+    body.replaceChildren(...parts,el("label",{textContent:"Pegel"}),meter,go,clockText);
+    note.textContent="Höchstens "+REC_MAX+" Sekunden. Die Schleifen pausieren währenddessen.";
+    frame();
+  }
+
+  function review(cut,emptyText){ // anhören, zuschneiden, übernehmen
+    if(!cut){note.textContent=emptyText;body.replaceChildren(el("p",{className:"row"},button("Noch einmal",listen)));return}
+    const {data,sr}=cut,total=data.length/sr,minLen=Math.min(.1,total);
+    let from=0,to=Math.min(total,LOOP_MAX);
+    const canvas=el("canvas",{id:"recWave",width:700,height:220}),g=canvas.getContext("2d"),info=el("p",{className:"hint"});
+    let top=0;for(const v of data)top=Math.max(top,Math.abs(v));
+    const paint=()=>{
+      g.clearRect(0,0,700,220);
+      for(let x=0;x<700;x+=2){
+        let m=0;for(let i=Math.floor(x/700*data.length),e=Math.floor((x+2)/700*data.length);i<e;i++)m=Math.max(m,Math.abs(data[i]));
+        const h=Math.max(2,m/top*190),sec=x/700*total;g.fillStyle=sec>=from&&sec<=to?"#ffd27a":"#5a5146";g.fillRect(x,110-h/2,1.5,h);
+      }
+      g.fillStyle="#78e3c6";for(const t of [from,to]){const x=Math.max(3,Math.min(697,t/total*700));g.fillRect(x-3,0,6,220);g.fillRect(x-14,t===from?0:190,28,30)}
+      info.textContent="Länge: "+(to-from).toFixed(1).replace(".",",")+" Sekunden. Griffe ziehen zum Zuschneiden.";
+    };
+    let handle=null;
+    const move=e=>{
+      const box=canvas.getBoundingClientRect(),t=Math.max(0,Math.min(total,(e.clientX-box.left)/box.width*total));
+      if(handle==="from"){from=Math.min(t,to-minLen);if(to-from>LOOP_MAX)to=from+LOOP_MAX}
+      else{to=Math.max(t,from+minLen);if(to-from>LOOP_MAX)from=to-LOOP_MAX}
+      paint();
+    };
+    canvas.onpointerdown=e=>{
+      const box=canvas.getBoundingClientRect(),t=(e.clientX-box.left)/box.width*total;
+      handle=Math.abs(t-from)<Math.abs(t-to)?"from":"to";try{canvas.setPointerCapture(e.pointerId)}catch(x){}move(e);
+    };
+    canvas.onpointermove=e=>{if(handle)move(e)};canvas.onpointerup=canvas.onpointercancel=()=>handle=null;
+    const part=()=>data.subarray(Math.round(from*sr),Math.round(to*sr));
+    const play=button("▶ Anhören",()=>{
+      hush();r.ac.resume().catch(()=>{});
+      const x=part(),b=r.ac.createBuffer(1,x.length,sr);b.getChannelData(0).set(x);
+      const src=r.src=r.ac.createBufferSource(),gain=r.ac.createGain();gain.gain.value=Math.min(8,.6/top);src.buffer=b;src.connect(gain).connect(r.ac.destination);src.start();
+    });
+    let n=1;while(samples.has("Aufnahme "+n))n++;
+    const name=el("input",{type:"text",value:"Aufnahme "+n,maxLength:40});
+    const take=button("✓ Als Kreis übernehmen",async()=>{
+      take.disabled=true;
+      let base=name.value.trim()||"Aufnahme "+n,key=base;for(let i=2;samples.has(key);i++)key=base+" "+i;
+      const blob=wav(part(),sr);samples.set(key,blob);await decode(key);
+      let stored=true;try{await db("readwrite",s=>s.put(blob,key))}catch(e){stored=false}
+      tracks.push(newTrack("s:"+key,+rnd(15,45).toFixed(1),4,tracks.length));save();render();renderSamples();
+      const found=buffers.get(key)?.pitch;
+      close();
+      $("info").prepend(el("p",{textContent:key+": "+(found?"Ton "+noteName(found)+" erkannt, wird gestimmt.":"kein klarer Ton, läuft im Original.")+(stored?"":" Achtung: Konnte nicht dauerhaft gespeichert werden.")}));
+    },{className:"on"});
+    body.replaceChildren(canvas,info,el("p",{className:"row"},play,button("Noch einmal",listen)),el("label",{textContent:"Name"}),name,el("p",{className:"row"},take));
+    note.textContent="";paint();
+  }
+  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){note.textContent="Hier ist keine Aufnahme möglich.";return}
+  listen();
+}
+$("rec").onclick=openRecorder;
+
 /* ===== Start der Seite ===== */
 $("tempo").addEventListener("input",setTempo);
 KEYS.forEach((k,i)=>$("key").append(el("option",{value:i,textContent:"Ton "+k})));
@@ -757,7 +910,7 @@ masterLabel();
   try{for(const k of await db("readonly",s=>s.getAllKeys())){samples.set(k,await db("readonly",s=>s.get(k)));await decode(k)}}catch(e){}
   // Spuren ohne vorhandenes Sample entfernen
   tracks=tracks.filter(t=>!t.instr.startsWith("s:")||samples.has(t.instr.slice(2)));
-  render();renderSamples();draw();$("presets").disabled=false;
+  render();renderSamples();draw();$("presets").disabled=$("rec").disabled=false;
 })();
 </script><script>if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});</script>
 </body></html>
