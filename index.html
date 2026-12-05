@@ -13,14 +13,19 @@
 html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--bg);color:var(--ink);font:15px/1.3 system-ui,sans-serif}
 button{font:inherit;color:inherit;background:var(--panel);border:1px solid #3a342b;border-radius:14px;padding:0;cursor:pointer;touch-action:manipulation}
 #app{position:fixed;inset:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-header{display:flex;justify-content:space-between;align-items:center;padding:8px 14px}
-header b{font:600 17px Georgia,serif}#current{min-width:0;max-width:55%;height:40px;padding:0 14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-color:var(--live);color:var(--live);font-weight:600}
-header b{white-space:nowrap}
+header{display:flex;align-items:center;gap:10px;padding:8px 10px}
+#logo{flex:none;width:36px;height:36px;color:var(--ink)}
+#current{flex:1;min-width:0;height:44px;padding:0 14px;display:flex;align-items:center;gap:10px;border-radius:12px;border-color:#4a443a;font-weight:600}
+#current span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
+#current svg{flex:none;width:14px;height:14px;color:var(--dim)}
 #grid{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:0 8px 12px;touch-action:pan-y}
-.cells{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.cells{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--beat);margin:14px 6px 4px}
 .cell{display:flex;flex-direction:column;align-items:center}
-.cell canvas{width:100%;max-width:170px;aspect-ratio:1;touch-action:pan-y}
+.ring{position:relative;width:100%;max-width:230px}
+.cell canvas{display:block;width:100%;aspect-ratio:1;touch-action:pan-y}
+.side{position:absolute;top:15%;bottom:15%;width:20%;touch-action:none;cursor:ns-resize}
+.side.vol{left:0}.side.oct{right:0}.side.none{pointer-events:none}
 .name{margin-top:2px;padding:7px 14px;border-radius:20px;border-color:var(--c);min-height:36px}
 .name::after{content:" ⟲";color:var(--c)}
 nav{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;padding:8px 8px 10px;border-top:1px solid #332e26;background:#1b1814}
@@ -108,10 +113,11 @@ nav button:disabled{opacity:.4}
 #toast{max-width:92vw;white-space:normal;text-align:center;z-index:9}
 .pop>div{max-height:90vh;overflow:auto}
 .chips.keys{grid-template-columns:repeat(6,1fr)}
-@media (min-width:700px){#grid .cells{grid-template-columns:repeat(4,1fr)}#grid,header,nav,.sheet{max-width:760px;margin-left:auto;margin-right:auto;width:100%}}
+@media (min-width:700px){#grid .cells{grid-template-columns:repeat(4,minmax(0,1fr))}#grid,header,nav,.sheet{max-width:760px;margin-left:auto;margin-right:auto;width:100%}}
 html{background:#171512}
 .stage{flex:none;display:flex;justify-content:center;padding-bottom:6px;margin-bottom:8px;border-bottom:1px solid #3a342b}
-.stage canvas{height:min(32vh,300px);aspect-ratio:1;touch-action:none}
+.stage .ring{width:auto;max-width:100%}
+.stage canvas{display:block;height:min(32vh,300px);max-width:100%;aspect-ratio:1;touch-action:none}
 .circle .page,.circle .page .bar{touch-action:pan-y}
 .circle .page>*{flex:none}
 .circle .page>:first-child{margin-top:auto}
@@ -121,7 +127,7 @@ html{background:#171512}
 .circle .tabs button{height:52px}
 </style></head><body>
 <div id="app">
-  <header><b>◎ Looping-Maschine</b><button id="current">Kein Preset ▾</button></header>
+  <header><svg id="logo" viewBox="0 0 36 36" role="img" aria-label="Looping-Maschine"><circle cx="18" cy="18" r="14" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="18" cy="18" r="5" fill="currentColor"/></svg><button id="current"><span>Kein Preset</span><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></header>
   <p id="preview" class="hint">Bleibt dieser Text stehen, zeigt dein Gerät nur eine Vorschau. Dann gibt es keinen Ton: Bitte in einem Browser öffnen.</p>
   <div id="grid"><div class="cells" id="klang"></div><h2 id="rhythmHead" hidden>Rhythmus</h2><div class="cells" id="beat"></div></div>
   <nav>
@@ -1015,11 +1021,31 @@ function ask(head_,text,yes,done){
 
 /* ===== Kreise ===== */
 function addCircle(t){
-  const c=circleCanvas(t),name=el("button",{className:"name",textContent:label(t),onclick:()=>openBack(t)});
+  const c=circleCanvas(t),ring=ringBox(t,c),name=el("button",{className:"name",textContent:label(t),onclick:()=>openBack(t)});
   name.style.setProperty("--c",color(t));
-  const cell=el("div",{className:"cell"},c,name);
+  const cell=el("div",{className:"cell"},ring,name);
   t.view={c,cell};
   return cell;
+}
+// Regler neben dem Kreis: links Lautstärke, rechts Lage (Oktave)
+const setVolume=(t,v)=>{t.vol=Math.max(0,Math.min(1,v));const r=run.get(t.id);if(r&&ctx)glide(r.bus.gain,level(t));save()};
+const setOct=(t,v)=>{v=Math.max(2,Math.min(6,Math.round(v)));if(v!==t.oct){t.oct=v;save()}};
+function side(t,kind,done,c){
+  const vol=kind==="vol",s=el("div",{className:"side "+kind,tabIndex:0});
+  s.setAttribute("role","slider");s.setAttribute("aria-label",(vol?"Lautstärke ":"Lage ")+label(t));s.setAttribute("aria-orientation","vertical");
+  const get=()=>vol?t.vol:t.oct,set=v=>{(vol?setVolume:setOct)(t,v);done&&done(kind)};
+  let d=null;
+  s.onpointerdown=e=>{if(d)return;d={id:e.pointerId,x:e.clientX,y:e.clientY,v:get(),moved:false};try{s.setPointerCapture(e.pointerId)}catch(x){}};
+  s.onpointermove=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved&&Math.hypot(e.clientX-d.x,e.clientY-d.y)<=8)return;d.moved=true;
+    const f=(d.y-e.clientY)/Math.max(60,s.clientHeight);set(d.v+f*(vol?1:4))};
+  s.onpointerup=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved){c.tap(e);done&&done("tap")}d=null};
+  s.onpointercancel=e=>{if(d&&e.pointerId===d.id)d=null};
+  s.onkeydown=e=>{const k={ArrowUp:1,ArrowDown:-1}[e.key];if(k){e.preventDefault();set(get()+k*(vol?.05:1))}};
+  return s;
+}
+function ringBox(t,c,done){
+  c.sides=[side(t,"vol",done,c),side(t,"oct",done,c)];
+  return el("div",{className:"ring"},c,...c.sides);
 }
 // ein Kreis samt Gesten, für die Hauptansicht und die Rückseite
 function circleCanvas(t){
@@ -1028,7 +1054,7 @@ function circleCanvas(t){
   let d=null,hold;
   const polar=e=>{const b=c.getBoundingClientRect(),x=(e.clientX-b.left)/b.width*2-1,y=(e.clientY-b.top)/b.height*2-1;return[Math.hypot(x,y),((Math.atan2(y,x)+Math.PI/2)/(2*Math.PI)+1)%1]};
   const letGo=()=>{clearTimeout(hold);if(d?.braked){unbrake(t);d.braked=false;d.used=true}};
-  const volume=v=>{t.vol=Math.max(0,Math.min(1,v));const r=run.get(t.id);if(r&&ctx)glide(r.bus.gain,level(t));save()};
+  const volume=v=>setVolume(t,v);
   c.onpointerdown=e=>{
     if(d)return;
     d={id:e.pointerId,x:e.clientX,y:e.clientY,v:t.vol,moved:false,ring:polar(e)[0]>.55};try{c.setPointerCapture(e.pointerId)}catch(x){}
@@ -1039,13 +1065,11 @@ function circleCanvas(t){
     if(Math.abs(dx)>8||Math.abs(e.clientY-d.y)>8){if(!d.moved){d.moved=true;letGo()}}
     if(!d.ring&&d.moved&&Math.abs(dx)>8)volume(d.v+dx/150);
   };
+  c.tap=e=>{const[r,f]=polar(e);if(r>.55&&!isRhythm(t))toggle(t,f);else toggleTrack(t)};
   c.onpointerup=e=>{
     if(!d||e.pointerId!==d.id)return;
     const held=d.braked||d.used;letGo();
-    if(!d.moved&&!held){
-      const[r,f]=polar(e);
-      if(r>.55&&!isRhythm(t))toggle(t,f);else toggleTrack(t);
-    }
+    if(!d.moved&&!held)c.tap(e);
     d=null;
   };
   c.onpointercancel=e=>{if(!d||e.pointerId!==d.id)return;letGo();d=null};
@@ -1075,6 +1099,14 @@ function drawCircle(t,c=t.view.c){
   g.globalAlpha=waiting?(Math.sin(performance.now()/90)>0?1:.35):t.on?1:.38;
   const w=wave(t),states=playState(t,now,vnow()),pos=states[0]??null,head=pos===null?-1:Math.floor(pos*BINS);
   const loud=head>=0?w[head]:0,live=t.on&&!held&&loud>.08;
+  // Kreisabschnitte links und rechts hinter der Wellenform, gefüllt von unten nach oben
+  const strip=(dir,v,rgb)=>{const edge=R-52,h=Math.sqrt(R*R-edge*edge),top=h-2*h*v,x=dir<0?-R:edge;
+    g.save();g.beginPath();g.arc(0,0,R,0,7);g.clip();g.beginPath();g.rect(x,-R,R-edge,2*R);g.clip();
+    g.fillStyle="rgba("+rgb+",.08)";g.fillRect(x,-R,R-edge,2*R);
+    g.fillStyle="rgba("+rgb+",.22)";g.fillRect(x,top,R-edge,R-top);
+    g.fillStyle="rgba("+rgb+",.7)";g.fillRect(x,Math.min(h-4,top-2),R-edge,4);g.restore()};
+  strip(-1,t.vol,isRhythm(t)?"169,139,255":"224,154,82");
+  if(!isRhythm(t))strip(1,(t.oct-1)/5,"95,180,230"); // Oktave 2 bis 6
   g.lineCap="round";g.lineWidth=2.4;
   for(let i=0;i<BINS;i++){
     const a=(i+.5)/BINS*2*Math.PI-Math.PI/2,h=1+w[i]*40,c=Math.cos(a),s=Math.sin(a),mid=108;
@@ -1083,10 +1115,12 @@ function drawCircle(t,c=t.view.c){
   }
   g.strokeStyle=live?(isRhythm(t)?"#cbb8ff":LIVE):col;g.lineWidth=isRhythm(t)?8:4;g.beginPath();g.arc(0,0,R,0,7);g.stroke();
   if(synced(t)&&t.steps<=32){g.strokeStyle=BEAT;g.lineWidth=4;for(let i=0;i<t.steps;i++){const a=i/t.steps*2*Math.PI-Math.PI/2,c=Math.cos(a),s=Math.sin(a);g.beginPath();g.moveTo(c*(R-12),s*(R-12));g.lineTo(c*(R+12),s*(R+12));g.stroke()}}
-  g.save();g.beginPath();g.arc(0,0,60,0,7);g.clip();g.fillStyle="#2a2620";g.fillRect(-60,-60,120,120);g.fillStyle=isRhythm(t)?"#5a489c":"#8a5a2b";g.fillRect(-60,-60,120*t.vol,120);g.restore();
-  g.fillStyle="#fff";g.font="34px system-ui";g.textAlign="center";g.textBaseline="middle";g.fillText(Math.round(t.vol*100)+" %",0,t.on&&!held?0:18);
-  if(!t.on){g.beginPath();g.moveTo(-12,-40);g.lineTo(18,-23);g.lineTo(-12,-6);g.closePath();g.fill()}
-  if(held){g.fillRect(-16,-40,11,32);g.fillRect(6,-40,11,32);g.strokeStyle="#fff";g.lineWidth=6;g.beginPath();g.arc(0,0,66,0,7);g.stroke()}
+  if(c.sides){const[v,o]=c.sides,beat=isRhythm(t),state=[t.vol,t.oct,beat].join();if(c.sideState!==state){c.sideState=state;
+    o.classList.toggle("none",beat);o.tabIndex=beat?-1:0;
+    v.setAttribute("aria-valuetext",Math.round(t.vol*100)+" %");o.setAttribute("aria-valuetext","Oktave "+t.oct)}}
+  g.fillStyle="#fff";
+  if(!t.on){g.beginPath();g.moveTo(-14,-22);g.lineTo(22,0);g.lineTo(-14,22);g.closePath();g.fill()}
+  if(held){g.fillRect(-16,-18,11,36);g.fillRect(6,-18,11,36);g.strokeStyle="#fff";g.lineWidth=6;g.beginPath();g.arc(0,0,66,0,7);g.stroke()}
   const dot=(f,rad,c)=>{const a=f*2*Math.PI-Math.PI/2;g.fillStyle=c;g.beginPath();g.arc(Math.cos(a)*R,Math.sin(a)*R,rad,0,7);g.fill()};
   if(!isRhythm(t))t.notes.forEach(n=>dot((n.at%t.period)/t.period,11,"#ece4d4"));
   states.forEach((p,i)=>{if(p!=null)dot(p,13,i?"#8bb4ff":"#ffd27a")});
@@ -1094,8 +1128,8 @@ function drawCircle(t,c=t.view.c){
 }
 let navKey="";
 function nav(){
-  const running=busy(),current=(ui.current?ui.current.name:"Kein Preset")+" ▾";
-  if($("current").textContent!==current)$("current").textContent=current;
+  const running=busy(),current=ui.current?ui.current.name:"Kein Preset";
+  const label_=$("current").firstElementChild;if(label_.textContent!==current)label_.textContent=current;
   const key=running?"■":"▶";if(navKey===key)return;navKey=key;
   $("play").classList.toggle("on",running);$("play").replaceChildren(el("i",{textContent:key}),running?"Alle":"Weiter");
 }
@@ -1157,9 +1191,10 @@ function openBack(t,tab){
   const c=circleCanvas(t);big={t,c};sheet.classList.add("circle");
   c.addEventListener("pointerup",()=>{if(names[now]==="Töne")show(now)}); // Punkt gesetzt: Anzeige nachziehen
   cleanups.push(()=>{big=null;unbrake(t)});
-  sheet.append(el("div",{className:"stage"},c),page,tabs);drawCircle(t,c);show(Math.max(0,names.indexOf(tab)));
+  const ring=ringBox(t,c,kind=>{if(kind!=="vol"&&names[now]==="Töne")show(now)});
+  sheet.append(el("div",{className:"stage"},ring),page,tabs);drawCircle(t,c);show(Math.max(0,names.indexOf(tab)));
   let x0=null,y0;
-  sheet.onpointerdown=e=>{x0=e.target.closest(".bar,.wavecut,button,select,canvas")?null:e.clientX;y0=e.clientY};
+  sheet.onpointerdown=e=>{x0=e.target.closest(".bar,.wavecut,button,select,canvas,.side")?null:e.clientX;y0=e.clientY};
   sheet.onpointerup=e=>{if(x0===null)return;const dx=e.clientX-x0;if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(e.clientY-y0)*1.5)show(now-Math.sign(dx));x0=null};
 }
 const refresh=t=>{drop(t);save()}; // Spur mit neuen Werten neu aufbauen
@@ -1202,9 +1237,9 @@ const PAGES={
     const sel=el("select",{ariaLabel:"Sample wählen",onchange:()=>sel.value&&setSource(t,sel.value)},el("option",{value:"",textContent:"Sample wählen …"}),...names.map(n=>el("option",{value:"s:"+n,textContent:"Sample: "+shown(n)})));
     sel.value=isSample?t.instr:"";
     const source=[lab("Klangquelle"),seg(Object.entries(INSTR).map(([k,v])=>[k,v.label]),()=>t.instr,v=>setSource(t,v),"chips"),sel];
-    // die Lautstärke wird am Kreis darüber gewischt
+    // Lautstärke und Lage werden neben dem Kreis darüber eingestellt
     if(isRhythm(t))return[...source,hint("Der Rhythmus läuft nahtlos durch. Tempo und Verblassen wirken hier nicht."),el("div",{className:"grow"}),delButton(t)];
-    const kids=[...source,bar("Lage",2,6,1,()=>t.oct,v=>{t.oct=v;save()},v=>"Oktave "+v)];
+    const kids=[...source];
     if(isSample){
       const found=buffers.get(t.instr.slice(2))?.pitch;
       const tune=el("select",{ariaLabel:"Welcher Ton ist auf der Aufnahme?",onchange:()=>{t.root=+tune.value;t.rootSet=true;save();say()}},
