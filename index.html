@@ -1858,8 +1858,46 @@ async function preview(name,redraw){
   src.onended=()=>{playingName=null;playingSource=null;redraw()};src.start();playingSource=src;
 }
 const usersOf=name=>tracks.filter(t=>t.instr==="s:"+name);
+// Koala-Sampler-Dateien (.kit): jedes Pad wird ein Sample mit seinem Pad-Namen; Anfang und Schluss werden zum Zuschnitt
+function audioInfo(d){
+  const v=new DataView(d.buffer,d.byteOffset,d.byteLength),tag=o=>String.fromCharCode(...d.subarray(o,o+4));
+  if(tag(0)==="fLaC"){const hi=v.getUint32(18),lo=v.getUint32(22);return{ext:".flac",type:"audio/flac",rate:hi>>>12,frames:(hi&15)*4294967296+lo}}
+  if(tag(0)==="RIFF"){
+    let rate=0,block=0,frames=0;
+    for(let o=12;o+8<=d.length;){const id=tag(o),n=v.getUint32(o+4,true);if(id==="fmt "){rate=v.getUint32(o+12,true);block=v.getUint16(o+20,true)}if(id==="data"&&block)frames=Math.floor(n/block);o+=8+n+(n&1)}
+    return{ext:".wav",type:"audio/wav",rate,frames};
+  }
+  return null;
+}
+async function kitSamples(file){
+  const z=await unzip(file),list=JSON.parse(new TextDecoder().decode(z.get("pads.json"))).pads,out=[],taken=new Map();
+  const equal=async(blob,d)=>{if(!blob||blob.size!==d.byteLength)return false;const a=new Uint8Array(await blob.arrayBuffer());return a.every((x,i)=>x===d[i])};
+  for(const p of list){
+    const d=z.get(p.sampleId+".flac")||z.get(p.sampleId+".wav");if(!d)continue;
+    const info=audioInfo(d);if(!info)continue;
+    let trim=null;
+    if(info.rate&&info.frames){
+      const a=Math.max(0,p.start||0),b=Math.min(info.frames,p.end>0?p.end+1:info.frames);
+      if(b>a&&(a>info.rate*.005||b<info.frames-info.rate*.005))trim=[a/info.rate,b/info.rate];
+    }
+    const base=String(p.label||"Pad "+p.sampleId).replace(EXT,"").replace(/[\\/:*?"<>|]/g," ").trim()||"Pad "+p.sampleId;
+    const mark=p.sampleId+"|"+JSON.stringify(trim);
+    let key=base+info.ext,i=2,skip=false;
+    for(;;){
+      if(taken.has(key)){if(taken.get(key)===mark){skip=true;break}}
+      else if(!samples.has(key)||(await equal(samples.get(key),d)&&JSON.stringify(meta[key]?.trim||null)===JSON.stringify(trim)))break;
+      key=base+" ("+i+++")"+info.ext;
+    }
+    if(skip)continue;
+    taken.set(key,mark);out.push({file:new File([d],key,{type:info.type}),trim});
+  }
+  return out;
+}
 async function addFiles(files,fromFolder){
-  const audio=files.filter(f=>EXT.test(f.name)&&!f.name.startsWith("."));
+  const audio=files.filter(f=>EXT.test(f.name)&&!f.name.startsWith(".")),trims=new Map();let broken=0;
+  for(const f of files.filter(f=>/\.(kit|zip)$/i.test(f.name)&&!f.name.startsWith("."))){
+    try{for(const x of await kitSamples(f)){audio.push(x.file);if(x.trim)trims.set(x.file,x.trim)}}catch(e){broken++}
+  }
   let neu=0,da=0,changed=0,bad=0,unsaved=0;
   for(let i=0;i<audio.length;i++){
     const f=audio[i],old=samples.get(f.name);
@@ -1869,16 +1907,17 @@ async function addFiles(files,fromFolder){
     if(!buffers.has(f.name)){old?samples.set(f.name,old):samples.delete(f.name);if(before)buffers.set(f.name,before);bad++;continue}
     try{await db("readwrite",s=>s.put(f,f.name))}catch(e){unsaved++}
     old?changed++:neu++;
+    if(trims.has(f)){meta[f.name]={...meta[f.name],trim:trims.get(f)};saveMeta()}
     if(!usersOf(f.name).length)buffers.delete(f.name);else for(const t of usersOf(f.name)){if(isRhythm(t))fitRhythm(t);drop(t)}
   }
   if(fromFolder){ui.folder=((files[0]?.webkitRelativePath||"").split("/")[0]||"Ordner")+" · "+audio.length+" Klänge";saveUi()}
   navigator.storage?.persist?.().catch(()=>{});
   save();
-  toast(!audio.length?"Keine Audiodateien gefunden":neu+" neu, "+da+" schon da"+(changed?", "+changed+" aktualisiert":"")+(bad?", "+bad+" nicht lesbar":"")+(unsaved?". Achtung: "+unsaved+" nicht dauerhaft gespeichert":""));
+  toast(!audio.length?(broken?"Das ist keine lesbare Koala-Kit-Datei":"Keine Audiodateien gefunden"):neu+" neu, "+da+" schon da"+(changed?", "+changed+" aktualisiert":"")+(bad?", "+bad+" nicht lesbar":"")+(unsaved?". Achtung: "+unsaved+" nicht dauerhaft gespeichert":""));
 }
 function picker(folder,done){
   const i=el("input",{type:"file",multiple:true,style:"display:none"});
-  if(folder)i.webkitdirectory=true;else i.accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.aif,.aiff";
+  if(folder)i.webkitdirectory=true; // ohne Typfilter, sonst graut das iPhone .kit-Dateien aus
   i.onchange=async()=>{await addFiles([...i.files],folder);i.remove();done()};
   document.querySelectorAll("body>input[type=file]").forEach(x=>x.remove());
   document.body.append(i);i.click();
