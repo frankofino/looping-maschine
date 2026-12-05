@@ -110,6 +110,15 @@ nav button:disabled{opacity:.4}
 .chips.keys{grid-template-columns:repeat(6,1fr)}
 @media (min-width:700px){#grid .cells{grid-template-columns:repeat(4,1fr)}#grid,header,nav,.sheet{max-width:760px;margin-left:auto;margin-right:auto;width:100%}}
 html{background:#171512}
+.stage{flex:none;display:flex;justify-content:center;padding-bottom:6px;margin-bottom:8px;border-bottom:1px solid #3a342b}
+.stage canvas{height:min(32vh,300px);aspect-ratio:1;touch-action:none}
+.circle .page,.circle .page .bar{touch-action:pan-y}
+.circle .page>*{flex:none}
+.circle .page>:first-child{margin-top:auto}
+.circle .page>.grow{display:none}
+.circle .wavecut{height:106px}
+.circle .tabs{margin:0;padding-top:8px;border-top:1px solid #3a342b}
+.circle .tabs button{height:52px}
 </style></head><body>
 <div id="app">
   <header><b>◎ Looping-Maschine</b><button id="current">Kein Preset ▾</button></header>
@@ -1006,11 +1015,16 @@ function ask(head_,text,yes,done){
 
 /* ===== Kreise ===== */
 function addCircle(t){
-  const c=el("canvas",{width:360,height:360,tabIndex:0}),name=el("button",{className:"name",textContent:label(t),onclick:()=>openBack(t)});
-  c.setAttribute("role","button");c.setAttribute("aria-label",label(t));
+  const c=circleCanvas(t),name=el("button",{className:"name",textContent:label(t),onclick:()=>openBack(t)});
   name.style.setProperty("--c",color(t));
   const cell=el("div",{className:"cell"},c,name);
   t.view={c,cell};
+  return cell;
+}
+// ein Kreis samt Gesten, für die Hauptansicht und die Rückseite
+function circleCanvas(t){
+  const c=el("canvas",{width:360,height:360,tabIndex:0});
+  c.setAttribute("role","button");c.setAttribute("aria-label",label(t));
   let d=null,hold;
   const polar=e=>{const b=c.getBoundingClientRect(),x=(e.clientX-b.left)/b.width*2-1,y=(e.clientY-b.top)/b.height*2-1;return[Math.hypot(x,y),((Math.atan2(y,x)+Math.PI/2)/(2*Math.PI)+1)%1]};
   const letGo=()=>{clearTimeout(hold);if(d?.braked){unbrake(t);d.braked=false;d.used=true}};
@@ -1037,7 +1051,7 @@ function addCircle(t){
   c.onpointercancel=e=>{if(!d||e.pointerId!==d.id)return;letGo();d=null};
   c.oncontextmenu=e=>e.preventDefault();
   c.onkeydown=e=>{if(e.key==="Enter")openBack(t);if(e.key===" "){e.preventDefault();toggleTrack(t)}};
-  return cell;
+  return c;
 }
 function render(){
   const cells=tracks.map(addCircle);
@@ -1054,8 +1068,8 @@ function playState(t,now,vt){ // Stellungen der Abspielzeiger (0–1)
     const q=v.cycles.filter(x=>x.start<=T).pop();return q?((T-q.start)%q.len)/q.len:null;
   });
 }
-function drawCircle(t){
-  const g=t.view.c.getContext("2d"),col=color(t),r=run.get(t.id),now=ctx?ctx.currentTime:0,R=160,held=!!r?.held;
+function drawCircle(t,c=t.view.c){
+  const g=c.getContext("2d"),col=color(t),r=run.get(t.id),now=ctx?ctx.currentTime:0,R=160,held=!!r?.held;
   const waiting=t.on&&r&&now<r.begin-.2&&(isRhythm(t)||synced(t));
   g.setTransform(1,0,0,1,180,180);g.clearRect(-180,-180,360,360);
   g.globalAlpha=waiting?(Math.sin(performance.now()/90)>0?1:.35):t.on?1:.38;
@@ -1085,12 +1099,13 @@ function nav(){
   const key=running?"■":"▶";if(navKey===key)return;navKey=key;
   $("play").classList.toggle("on",running);$("play").replaceChildren(el("i",{textContent:key}),running?"Alle":"Weiter");
 }
-let lastDraw=0;
+let lastDraw=0,big=null; // big: der Kreis oben auf der Rückseite
 function frame(ms){
   syncAll();
   if(!sheet.classList.contains("show")||pane!=="back"||ms-lastDraw>250){ // hinter der Rückseite reicht selten
     lastDraw=ms;for(const t of tracks)if(t.view)drawCircle(t);
   }
+  if(big&&big.t.view)drawCircle(big.t,big.c);
   nav();
   requestAnimationFrame(frame);
 }
@@ -1105,13 +1120,13 @@ addEventListener("resize",fit);
 function dock(id){pane=id;mark();fit();sheet.classList.add("docked")}
 function head(text,col){
   cleanUp();
-  sheet.classList.remove("docked");pane="back";mark();
+  sheet.classList.remove("docked","circle");pane="back";mark();
   sheet.replaceChildren(el("div",{className:"top"},el("h1",{textContent:text}),el("button",{className:"x",textContent:"✕",ariaLabel:"Schließen",onclick:close})));
   sheet.style.setProperty("--c",col);
   sheet.classList.add("show"); // Animation nur, wenn vorher zu
   sheet.onpointerdown=sheet.onpointerup=null;
 }
-function close(){cleanUp();sheet.classList.remove("show");sheet.replaceChildren();pane="main";mark()}
+function close(){cleanUp();sheet.classList.remove("show","circle");sheet.replaceChildren();pane="main";mark()}
 function go(id){document.querySelector(".pop")?.remove();if(id==="main")close();else open_[id]()}
 const swipeTo=dir=>go(PANES[Math.max(0,Math.min(PANES.length-1,PANES.indexOf(pane)+dir))]);
 const tap=(id)=>()=>{if(pane===id)close();else open_[id]()};
@@ -1136,12 +1151,15 @@ function openBack(t,tab){
   const show=i=>{
     now=Math.max(0,Math.min(names.length-1,i));hush();
     [...tabs.children].forEach((b,k)=>b.classList.toggle("on",k===now));
-    page.replaceChildren(...PAGES[names[now]](t,()=>show(now)));
+    page.replaceChildren(...PAGES[names[now]](t,()=>show(now)));page.scrollTop=0;
   };
   names.forEach((n,i)=>tabs.append(el("button",{textContent:n,onclick:()=>show(i)})));
-  sheet.append(tabs,page);show(Math.max(0,names.indexOf(tab)));
+  const c=circleCanvas(t);big={t,c};sheet.classList.add("circle");
+  c.addEventListener("pointerup",()=>{if(names[now]==="Töne")show(now)}); // Punkt gesetzt: Anzeige nachziehen
+  cleanups.push(()=>{big=null;unbrake(t)});
+  sheet.append(el("div",{className:"stage"},c),page,tabs);drawCircle(t,c);show(Math.max(0,names.indexOf(tab)));
   let x0=null,y0;
-  sheet.onpointerdown=e=>{x0=e.target.closest(".bar,.wavecut,button,select")?null:e.clientX;y0=e.clientY};
+  sheet.onpointerdown=e=>{x0=e.target.closest(".bar,.wavecut,button,select,canvas")?null:e.clientX;y0=e.clientY};
   sheet.onpointerup=e=>{if(x0===null)return;const dx=e.clientX-x0;if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(e.clientY-y0)*1.5)show(now-Math.sign(dx));x0=null};
 }
 const refresh=t=>{drop(t);save()}; // Spur mit neuen Werten neu aufbauen
@@ -1179,14 +1197,14 @@ const kindSeg=(get,set)=>[lab("Dieses Sample ist"),seg([["sound","Klang"],["rhyt
 const fxBars=(amounts,apply)=>Object.entries(FX).map(([id,f])=>bar(f.label,0,1,.05,()=>amounts[id]||0,v=>{amounts[id]=v;apply(id,v);save()},pc));
 const PAGES={
   Klang:t=>{
-    const vol=bar("Lautstärke",0,1,.01,()=>t.vol,v=>{t.vol=v;const r=run.get(t.id);if(r&&ctx)glide(r.bus.gain,level(t));save()},pc);
     const names=[...samples.keys()].sort((a,b)=>a.localeCompare(b,"de"));
     const isSample=t.instr.startsWith("s:");
     const sel=el("select",{ariaLabel:"Sample wählen",onchange:()=>sel.value&&setSource(t,sel.value)},el("option",{value:"",textContent:"Sample wählen …"}),...names.map(n=>el("option",{value:"s:"+n,textContent:"Sample: "+shown(n)})));
     sel.value=isSample?t.instr:"";
     const source=[lab("Klangquelle"),seg(Object.entries(INSTR).map(([k,v])=>[k,v.label]),()=>t.instr,v=>setSource(t,v),"chips"),sel];
-    if(isRhythm(t))return[...source,vol,hint("Der Rhythmus läuft nahtlos durch. Tempo und Verblassen wirken hier nicht."),el("div",{className:"grow"}),delButton(t)];
-    const kids=[...source,vol,bar("Lage",2,6,1,()=>t.oct,v=>{t.oct=v;save()},v=>"Oktave "+v)];
+    // die Lautstärke wird am Kreis darüber gewischt
+    if(isRhythm(t))return[...source,hint("Der Rhythmus läuft nahtlos durch. Tempo und Verblassen wirken hier nicht."),el("div",{className:"grow"}),delButton(t)];
+    const kids=[...source,bar("Lage",2,6,1,()=>t.oct,v=>{t.oct=v;save()},v=>"Oktave "+v)];
     if(isSample){
       const found=buffers.get(t.instr.slice(2))?.pitch;
       const tune=el("select",{ariaLabel:"Welcher Ton ist auf der Aufnahme?",onchange:()=>{t.root=+tune.value;t.rootSet=true;save();say()}},
@@ -1706,7 +1724,10 @@ document.addEventListener("pointerup",e=>{
   if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)*1.5&&!recorder){swallow=true;swipeTo(-Math.sign(dx));setTimeout(()=>swallow=false,60)}
 },true);
 document.addEventListener("click",e=>{if(swallow&&e.isTrusted){e.stopPropagation();e.preventDefault()}},true);
-document.addEventListener("touchmove",e=>{if(e.target.closest(".sheet,nav,header")&&!e.target.closest(".list"))e.preventDefault()},{passive:false});
+document.addEventListener("touchmove",e=>{
+  const p=e.target.closest(".sheet.circle .page"); // Einstellungen unter dem Kreis dürfen rollen
+  if(p&&p.scrollHeight>p.clientHeight&&!e.target.closest(".wavecut"))return;
+  if(e.target.closest(".sheet,nav,header")&&!e.target.closest(".list"))e.preventDefault()},{passive:false});
 (async()=>{
   const buttons=[...document.querySelectorAll("nav button,#current")];buttons.forEach(b=>b.disabled=true);
   render();nav();toast("Instrumente werden geladen …");
