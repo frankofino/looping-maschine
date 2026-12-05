@@ -26,8 +26,8 @@ h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--beat
 .cell canvas{display:block;width:100%;aspect-ratio:1;touch-action:pan-y}
 .side{position:absolute;top:15%;bottom:15%;width:20%;touch-action:none;cursor:ns-resize}
 .side.vol{left:0}.side.oct{right:0}.side.none{pointer-events:none}
-.name{margin-top:2px;padding:7px 14px;border-radius:20px;border-color:var(--c);min-height:36px}
-.name::after{content:" ⟲";color:var(--c)}
+.name{margin-top:8px;width:42px;height:42px;border-radius:50%;border-color:var(--c);color:var(--c);font-size:21px;line-height:1}
+.side.len{top:80%;bottom:0;left:21%;right:21%;width:auto;touch-action:pan-y;cursor:ew-resize}
 nav{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;padding:8px 8px 10px;border-top:1px solid #332e26;background:#1b1814}
 nav button{height:56px;font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
 nav i{font-style:normal;font-size:20px;line-height:1}
@@ -1021,30 +1021,64 @@ function ask(head_,text,yes,done){
 
 /* ===== Kreise ===== */
 function addCircle(t){
-  const c=circleCanvas(t),ring=ringBox(t,c),name=el("button",{className:"name",textContent:label(t),onclick:()=>openBack(t)});
+  const c=circleCanvas(t),ring=ringBox(t,c),name=el("button",{className:"name",textContent:"⟲",ariaLabel:label(t)+" einstellen",onclick:()=>openBack(t)});
   name.style.setProperty("--c",color(t));
   const cell=el("div",{className:"cell"},ring,name);
   t.view={c,cell};
   return cell;
 }
-// Regler neben dem Kreis: links Lautstärke, rechts Lage (Oktave)
+// Regler am Kreis: links Lautstärke, rechts Lage (Oktave), unten Loop-Länge
+const HUD=new WeakMap(),LEN=new WeakMap(); // kurz eingeblendeter Wert; Länge während des Ziehens
+const peek=(t,text,hold)=>HUD.set(t,{text,until:hold?Infinity:performance.now()+800});
+const unpeek=t=>{const h=HUD.get(t);if(h)h.until=performance.now()+800};
+const lenRange=t=>synced(t)?[1,64,1]:[5,90,.1];
+const lenNow=t=>LEN.get(t)??(synced(t)?t.steps:t.period);
+const lenText=(t,v)=>synced(t)?beatText(v):num(v)+" s";
+const lenSnap=(t,v)=>{const[a,b,q]=lenRange(t);return Math.max(a,Math.min(b,Math.round(v/q)*q))};
+const lenApply=t=>{const v=LEN.get(t);LEN.delete(t);if(v==null||v===(synced(t)?t.steps:t.period))return;if(synced(t)){t.steps=v;t.period=v*beat()}else t.period=v;refresh(t)};
+function middle(g,t,col,held){
+  const h=HUD.get(t);
+  g.save();g.textAlign="center";g.textBaseline="middle";
+  if(h&&performance.now()<h.until){g.globalAlpha=1;g.fillStyle="#fff";g.font="600 42px system-ui";g.fillText(h.text,0,0,200)}
+  else if(!held){
+    let name=label(t),size=46;const fits=()=>{g.font="italic 600 "+size+"px Georgia,serif";return g.measureText(name).width<=184};
+    while(!fits()&&size>34)size-=2;
+    if(!fits()){let n=name;while(n.length>1){n=n.slice(0,-1);name=n.trimEnd()+"…";if(fits())break}}
+    g.globalAlpha=t.on?.8:.55;g.fillStyle=t.on?col:"#cfc6b4";g.fillText(name,0,2);
+  }
+  g.restore();
+}
 const setVolume=(t,v)=>{t.vol=Math.max(0,Math.min(1,v));const r=run.get(t.id);if(r&&ctx)glide(r.bus.gain,level(t));save()};
 const setOct=(t,v)=>{v=Math.max(2,Math.min(6,Math.round(v)));if(v!==t.oct){t.oct=v;save()}};
+function lengthSide(t,done,c){
+  const s=el("div",{className:"side len",tabIndex:0});
+  s.setAttribute("role","slider");s.setAttribute("aria-label","Loop-Länge "+label(t));
+  let d=null;
+  const show=v=>{LEN.set(t,v);peek(t,lenText(t,v),true)};
+  const finish=()=>{lenApply(t);unpeek(t);done&&done("len")};
+  s.onpointerdown=e=>{if(d)return;d={id:e.pointerId,x:e.clientX,y:e.clientY,v:lenNow(t),moved:false};try{s.setPointerCapture(e.pointerId)}catch(x){}};
+  s.onpointermove=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved&&Math.hypot(e.clientX-d.x,e.clientY-d.y)<=8)return;d.moved=true;
+    const[a,b]=lenRange(t);show(lenSnap(t,d.v+(e.clientX-d.x)/Math.max(60,s.clientWidth)*(b-a)))};
+  s.onpointerup=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved){c.tap(e);done&&done("tap")}else finish();d=null};
+  s.onpointercancel=e=>{if(!d||e.pointerId!==d.id)return;LEN.delete(t);unpeek(t);d=null};
+  s.onkeydown=e=>{const k={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1}[e.key];if(k){e.preventDefault();show(lenSnap(t,lenNow(t)+k));finish()}};
+  return s;
+}
 function side(t,kind,done,c){
   const vol=kind==="vol",s=el("div",{className:"side "+kind,tabIndex:0});
   s.setAttribute("role","slider");s.setAttribute("aria-label",(vol?"Lautstärke ":"Lage ")+label(t));s.setAttribute("aria-orientation","vertical");
-  const get=()=>vol?t.vol:t.oct,set=v=>{(vol?setVolume:setOct)(t,v);done&&done(kind)};
+  const get=()=>vol?t.vol:t.oct,set=(v,hold)=>{(vol?setVolume:setOct)(t,v);peek(t,vol?Math.round(t.vol*100)+" %":"Oktave "+t.oct,hold);done&&done(kind)};
   let d=null;
   s.onpointerdown=e=>{if(d)return;d={id:e.pointerId,x:e.clientX,y:e.clientY,v:get(),moved:false};try{s.setPointerCapture(e.pointerId)}catch(x){}};
   s.onpointermove=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved&&Math.hypot(e.clientX-d.x,e.clientY-d.y)<=8)return;d.moved=true;
-    const f=(d.y-e.clientY)/Math.max(60,s.clientHeight);set(d.v+f*(vol?1:4))};
-  s.onpointerup=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved){c.tap(e);done&&done("tap")}d=null};
-  s.onpointercancel=e=>{if(d&&e.pointerId===d.id)d=null};
+    const f=(d.y-e.clientY)/Math.max(60,s.clientHeight);set(d.v+f*(vol?1:4),true)};
+  s.onpointerup=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved){c.tap(e);done&&done("tap")}else unpeek(t);d=null};
+  s.onpointercancel=e=>{if(d&&e.pointerId===d.id){unpeek(t);d=null}};
   s.onkeydown=e=>{const k={ArrowUp:1,ArrowDown:-1}[e.key];if(k){e.preventDefault();set(get()+k*(vol?.05:1))}};
   return s;
 }
 function ringBox(t,c,done){
-  c.sides=[side(t,"vol",done,c),side(t,"oct",done,c)];
+  c.sides=[side(t,"vol",done,c),side(t,"oct",done,c),lengthSide(t,done,c)];
   return el("div",{className:"ring"},c,...c.sides);
 }
 // ein Kreis samt Gesten, für die Hauptansicht und die Rückseite
@@ -1054,7 +1088,7 @@ function circleCanvas(t){
   let d=null,hold;
   const polar=e=>{const b=c.getBoundingClientRect(),x=(e.clientX-b.left)/b.width*2-1,y=(e.clientY-b.top)/b.height*2-1;return[Math.hypot(x,y),((Math.atan2(y,x)+Math.PI/2)/(2*Math.PI)+1)%1]};
   const letGo=()=>{clearTimeout(hold);if(d?.braked){unbrake(t);d.braked=false;d.used=true}};
-  const volume=v=>setVolume(t,v);
+  const volume=v=>{setVolume(t,v);peek(t,Math.round(t.vol*100)+" %")};
   c.onpointerdown=e=>{
     if(d)return;
     d={id:e.pointerId,x:e.clientX,y:e.clientY,v:t.vol,moved:false,ring:polar(e)[0]>.55};try{c.setPointerCapture(e.pointerId)}catch(x){}
@@ -1099,14 +1133,21 @@ function drawCircle(t,c=t.view.c){
   g.globalAlpha=waiting?(Math.sin(performance.now()/90)>0?1:.35):t.on?1:.38;
   const w=wave(t),states=playState(t,now,vnow()),pos=states[0]??null,head=pos===null?-1:Math.floor(pos*BINS);
   const loud=head>=0?w[head]:0,live=t.on&&!held&&loud>.08;
-  // Kreisabschnitte links und rechts hinter der Wellenform, gefüllt von unten nach oben
-  const strip=(dir,v,rgb)=>{const edge=R-52,h=Math.sqrt(R*R-edge*edge),top=h-2*h*v,x=dir<0?-R:edge;
-    g.save();g.beginPath();g.arc(0,0,R,0,7);g.clip();g.beginPath();g.rect(x,-R,R-edge,2*R);g.clip();
-    g.fillStyle="rgba("+rgb+",.08)";g.fillRect(x,-R,R-edge,2*R);
-    g.fillStyle="rgba("+rgb+",.22)";g.fillRect(x,top,R-edge,R-top);
-    g.fillStyle="rgba("+rgb+",.7)";g.fillRect(x,Math.min(h-4,top-2),R-edge,4);g.restore()};
-  strip(-1,t.vol,isRhythm(t)?"169,139,255":"224,154,82");
-  if(!isRhythm(t))strip(1,(t.oct-1)/5,"95,180,230"); // Oktave 2 bis 6
+  // Kreisabschnitte hinter der Wellenform: links Lautstärke, rechts Lage, unten Länge
+  const edge=R-52,half=Math.sqrt(R*R-edge*edge),marks=[];
+  const part=(x,y,w,h,fx,fy,fw,fh,rgb)=>{g.save();g.beginPath();g.arc(0,0,R,0,7);g.clip();
+    g.fillStyle="rgba("+rgb+",.08)";g.fillRect(x,y,w,h);g.fillStyle="rgba("+rgb+",.22)";g.fillRect(fx,fy,fw,fh);g.restore()};
+  const upright=(dir,v,rgb)=>{const top=half-2*half*v,x=dir<0?-R:edge,y=Math.max(2-half,Math.min(half-2,top));
+    part(x,-R,R-edge,2*R,x,top,R-edge,R-top,rgb);
+    const out=Math.min(178,Math.sqrt(R*R-y*y)+18);marks.push([dir*edge,y,dir*out,y,rgb])};
+  upright(-1,t.vol,isRhythm(t)?"169,139,255":"224,154,82");
+  if(!isRhythm(t)){
+    upright(1,(t.oct-1)/5,"95,180,230"); // Oktave 2 bis 6
+    const[a,b]=lenRange(t),f=Math.max(0,Math.min(1,(lenNow(t)-a)/(b-a))),x=-half+2*half*f;
+    part(-half,edge,2*half,R-edge,-half,edge,2*half*f,R-edge,"226,120,160");
+    const xx=Math.max(2-half,Math.min(half-2,x));marks.push([xx,edge,xx,Math.min(178,Math.sqrt(R*R-xx*xx)+18),"226,120,160"]);
+  }
+  middle(g,t,col,held);
   g.lineCap="round";g.lineWidth=2.4;
   for(let i=0;i<BINS;i++){
     const a=(i+.5)/BINS*2*Math.PI-Math.PI/2,h=1+w[i]*40,c=Math.cos(a),s=Math.sin(a),mid=108;
@@ -1115,11 +1156,13 @@ function drawCircle(t,c=t.view.c){
   }
   g.strokeStyle=live?(isRhythm(t)?"#cbb8ff":LIVE):col;g.lineWidth=isRhythm(t)?8:4;g.beginPath();g.arc(0,0,R,0,7);g.stroke();
   if(synced(t)&&t.steps<=32){g.strokeStyle=BEAT;g.lineWidth=4;for(let i=0;i<t.steps;i++){const a=i/t.steps*2*Math.PI-Math.PI/2,c=Math.cos(a),s=Math.sin(a);g.beginPath();g.moveTo(c*(R-12),s*(R-12));g.lineTo(c*(R+12),s*(R+12));g.stroke()}}
-  if(c.sides){const[v,o]=c.sides,beat=isRhythm(t),state=[t.vol,t.oct,beat].join();if(c.sideState!==state){c.sideState=state;
-    o.classList.toggle("none",beat);o.tabIndex=beat?-1:0;
+  if(c.sides){const[v,o,l]=c.sides,beat=isRhythm(t),state=[t.vol,t.oct,beat,t.period].join();if(c.sideState!==state){c.sideState=state;
+    o.classList.toggle("none",beat);o.tabIndex=beat?-1:0;l.classList.toggle("none",beat);l.tabIndex=beat?-1:0;
+    if(!beat)l.setAttribute("aria-valuetext",lenText(t,lenNow(t)));
     v.setAttribute("aria-valuetext",Math.round(t.vol*100)+" %");o.setAttribute("aria-valuetext","Oktave "+t.oct)}}
+  // Begrenzungsstriche ragen über den Kreis hinaus
+  g.lineWidth=4;marks.forEach(([x1,y1,x2,y2,rgb])=>{g.strokeStyle="rgba("+rgb+",.9)";g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke()});
   g.fillStyle="#fff";
-  if(!t.on){g.beginPath();g.moveTo(-14,-22);g.lineTo(22,0);g.lineTo(-14,22);g.closePath();g.fill()}
   if(held){g.fillRect(-16,-18,11,36);g.fillRect(6,-18,11,36);g.strokeStyle="#fff";g.lineWidth=6;g.beginPath();g.arc(0,0,66,0,7);g.stroke()}
   const dot=(f,rad,c)=>{const a=f*2*Math.PI-Math.PI/2;g.fillStyle=c;g.beginPath();g.arc(Math.cos(a)*R,Math.sin(a)*R,rad,0,7);g.fill()};
   if(!isRhythm(t))t.notes.forEach(n=>dot((n.at%t.period)/t.period,11,"#ece4d4"));
@@ -1191,7 +1234,7 @@ function openBack(t,tab){
   const c=circleCanvas(t);big={t,c};sheet.classList.add("circle");
   c.addEventListener("pointerup",()=>{if(names[now]==="Töne")show(now)}); // Punkt gesetzt: Anzeige nachziehen
   cleanups.push(()=>{big=null;unbrake(t)});
-  const ring=ringBox(t,c,kind=>{if(kind!=="vol"&&names[now]==="Töne")show(now)});
+  const ring=ringBox(t,c,kind=>{if(kind!=="vol"&&(names[now]==="Töne"||kind==="len"&&names[now]==="Takt"))show(now)});
   sheet.append(el("div",{className:"stage"},ring),page,tabs);drawCircle(t,c);show(Math.max(0,names.indexOf(tab)));
   let x0=null,y0;
   sheet.onpointerdown=e=>{x0=e.target.closest(".bar,.wavecut,button,select,canvas,.side")?null:e.clientX;y0=e.clientY};
