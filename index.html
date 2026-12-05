@@ -679,6 +679,26 @@ function drift(r){
 function playNote(t,note,at,dest){
   if(t.instr.startsWith("s:"))playSample(t,note,at,dest);else INSTR[t.instr]?.play(midi(t,note.deg),at,note.d,dest);
 }
+function relen(t){
+  const r=run.get(t.id);
+  if(r&&ctx){
+    const now=ctx.currentTime,vt=vnow();
+    r.pending=r.pending.filter(x=>{if(x.at<=now+.05)return true;x.gate.disconnect();return false});
+    r.voices.forEach(v=>{
+      const T=r.held?(v.sync?r.held.at:r.held.vt):(v.sync?now:vt),q=v.cycles.filter(c=>c.start<=T).pop();
+      const gone=c=>setTimeout(()=>{c.g.disconnect();c.p.disconnect()},TAIL*1000);
+      if(!q||synced(t)){v.cycles.forEach(gone);v.cycles=[];v.next=null;return} // synchron: gleich wieder aufs Raster
+      const part=((T-q.start)%q.len)/q.len;
+      v.cycles.filter(c=>c.start>T).forEach(c=>{gone(c);v.rep--});v.cycles=v.cycles.filter(c=>c.start<=T);
+      q.len=t.period*v.ratio;q.start=T-part*q.len;v.next=q.start+q.len;
+      const soon=T+.05*(v.sync?1:clock.s);
+      q.done=new Set(q.notes.filter(n=>q.start+(n.at%t.period)/t.period*q.len<soon));
+      for(const c of v.cycles)if(c!==q)c.done=new Set(c.notes);
+    });
+  }
+  save();tick();
+}
+const SKIP=new WeakMap(); // Punkt -> Zeitpunkt, an dem er stumm bleibt
 function schedule(t,r){
   const now=ctx.currentTime,vt=vnow(),look=document.hidden?6:1.2,b=beat();
   if(r.held)return;
@@ -702,7 +722,8 @@ function schedule(t,r){
       c.done.add(note);
       const at=sync?due:real(due);
       if(at<now-.05||at<r.begin-.02)continue;
-      if(dense<.5&&Math.random()<(.5-dense)*1.7)continue; // Dichte nach links: Töne auslassen
+      if(dense<.5&&Math.random()<(.5-dense)*1.7){SKIP.set(note,at);continue} // Dichte nach links: Töne auslassen
+      SKIP.delete(note);
       const gate=ctx.createGain();gate.connect(c.f);r.pending.push({at,gate,note,cycle:c});
       playNote(t,note,at,gate);
       if(dense>.5&&Math.random()<(dense-.5)*1.4){ // Dichte nach rechts: leise Antworttöne dazu
@@ -1070,7 +1091,7 @@ const lenRange=t=>synced(t)?[1,64,1]:[5,90,.1];
 const lenNow=t=>LEN.get(t)??(synced(t)?t.steps:t.period);
 const lenText=(t,v)=>synced(t)?beatText(v):num(v)+" s";
 const lenSnap=(t,v)=>{const[a,b,q]=lenRange(t);return Math.max(a,Math.min(b,Math.round(v/q)*q))};
-const lenApply=t=>{const v=LEN.get(t);LEN.delete(t);if(v==null||v===(synced(t)?t.steps:t.period))return;if(synced(t)){t.steps=v;t.period=v*beat()}else t.period=v;refresh(t)};
+const lenApply=t=>{const v=LEN.get(t);LEN.delete(t);if(v==null||v===(synced(t)?t.steps:t.period))return;if(synced(t)){t.steps=v;t.period=v*beat()}else t.period=v;relen(t)};
 function middle(g,t,col,held){
   const h=HUD.get(t);
   g.save();g.textAlign="center";g.textBaseline="middle";
@@ -1200,7 +1221,9 @@ function drawCircle(t,c=t.view.c){
   g.fillStyle="#fff";
   if(held){g.fillRect(-16,-18,11,36);g.fillRect(6,-18,11,36);g.strokeStyle="#fff";g.lineWidth=6;g.beginPath();g.arc(0,0,66,0,7);g.stroke()}
   const dot=(f,rad,c)=>{const a=f*2*Math.PI-Math.PI/2;g.fillStyle=c;g.beginPath();g.arc(Math.cos(a)*R,Math.sin(a)*R,rad,0,7);g.fill()};
-  if(!isRhythm(t))t.notes.forEach(n=>dot((n.at%t.period)/t.period,11,"#ece4d4"));
+  if(!isRhythm(t))t.notes.forEach(n=>{const f=(n.at%t.period)/t.period,mute=t.on&&SKIP.has(n)&&now<SKIP.get(n)+.8;
+    dot(f,11,mute?"#302b24":"#ece4d4");
+    if(mute){g.strokeStyle="#766a58";g.lineWidth=3;g.stroke()}});
   states.forEach((p,i)=>{if(p!=null)dot(p,13,i?"#8bb4ff":"#ffd27a")});
   if(pos===null)dot(0,11,"#8d8676");
 }
@@ -1276,6 +1299,19 @@ function openBack(t,tab){
   sheet.onpointerup=e=>{if(x0===null)return;const dx=e.clientX-x0;if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(e.clientY-y0)*1.5)show(now-Math.sign(dx));x0=null};
 }
 const refresh=t=>{drop(t);save()}; // Spur mit neuen Werten neu aufbauen
+// Punkte oder Töne tauschen, ohne den Loop neu zu starten: gilt ab der Stelle, an der er gerade ist
+function swapNotes(t){
+  const r=run.get(t.id);
+  if(r&&ctx){
+    const now=ctx.currentTime,vt=vnow();
+    r.pending=r.pending.filter(x=>{if(x.at<=now+.05)return true;x.gate.disconnect();return false});
+    r.voices.forEach(v=>{
+      const T=r.held?(v.sync?r.held.at:r.held.vt):(v.sync?now:vt),soon=T+.05*(v.sync?1:clock.s);
+      for(const c of v.cycles){c.notes=t.notes;c.done=new Set(t.notes.filter(n=>c.start+(n.at%t.period)/t.period*c.len<soon))}
+    });
+  }
+  save();tick();
+}
 const restartCounts=t=>run.get(t.id)?.voices.forEach(x=>x.rep=1);
 async function setSource(t,v){
   if(v===t.instr)return;
@@ -1329,11 +1365,11 @@ const PAGES={
     return[...kids,el("div",{className:"grow"}),isSample?el("div",{className:"two"},el("button",{className:"btn",textContent:"▶ Vergleich",onclick:()=>compare(t)}),delButton(t)):delButton(t)];
   },
   "Töne":(t,again)=>[
-    secHead("Punkte",dice("Punkte würfeln",()=>{scatter(t);refresh(t);toast("Punkte neu verteilt")}),
+    secHead("Punkte",dice("Punkte würfeln",()=>{scatter(t);swapNotes(t);toast("Punkte neu verteilt")}),
       seg([[false,"Auto"],[true,"Fest"]],()=>!!t.manual,v=>{t.manual=v;save();again()})),
     bar("Anzahl",1,16,1,()=>t.notes.length,v=>{setPoints(t,v);save()},v=>String(v)),
     dim(bar("neu alle",1,32,1,()=>t.reps,v=>{t.reps=v;restartCounts(t);save()},v=>v+" ×"),t.manual),
-    secHead("Tonfolge",dice("Tonfolge würfeln",()=>{t.notes=retune(t,"neu");refresh(t);toast("Neue Tonfolge")}),
+    secHead("Tonfolge",dice("Tonfolge würfeln",()=>{t.notes=retune(t,"neu");swapNotes(t);toast("Neue Tonfolge")}),
       seg([[true,"Auto"],[false,"Fest"]],()=>!!t.tones,v=>{t.tones=v;save();again()})),
     dim(bar("neu alle",1,16,1,()=>t.toneReps,v=>{t.toneReps=v;restartCounts(t);save()},v=>v+" ×"),!t.tones),
     dim(seg([["sanft","Sanft"],["neu","Hart"]],()=>t.toneMode,v=>{t.toneMode=v;save()}),!t.tones),
@@ -1349,8 +1385,8 @@ const PAGES={
     const mode=seg([[false,"Frei"],[true,"Synchron"]],()=>!!t.sync,v=>{drop(t);setSync(t,v);save();again()});
     if(!has)mode.lastChild.disabled=true;
     return[secHead("Takt",mode),...(has?[]:[hint("Synchron braucht einen Rhythmus-Loop.")]),
-      synced(t)?bar("Länge",1,64,1,()=>t.steps,v=>{t.steps=v;t.period=v*beat();refresh(t)},v=>beatText(v)+" · "+seconds(v*beat())+" s")
-        :bar("Länge",5,90,.1,()=>t.period,v=>{t.period=v;refresh(t)},v=>num(v)+" s"),
+      synced(t)?bar("Länge",1,64,1,()=>t.steps,v=>{t.steps=v;t.period=v*beat();relen(t)},v=>beatText(v)+" · "+seconds(v*beat())+" s")
+        :bar("Länge",5,90,.1,()=>t.period,v=>{t.period=v;relen(t)},v=>num(v)+" s"),
       ...(synced(t)?[hint("Länge in ganzen Schlägen. Punkte rasten auf halbe Schläge ein.")]
         :[secHead("Phasing",seg([[false,"Aus"],[true,"An"]],()=>!!t.twin,v=>{t.twin=v;refresh(t)}))])];
   },
