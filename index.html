@@ -24,9 +24,11 @@ h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--beat
 .cell{display:flex;flex-direction:column;align-items:center}
 .ring{position:relative;width:100%;max-width:230px}
 .cell canvas{display:block;width:100%;aspect-ratio:1;touch-action:pan-y}
+.ghost{position:fixed;z-index:30;pointer-events:none;transform:scale(1.08);filter:drop-shadow(0 10px 18px #000c)}.ghost canvas{display:block;width:100%;aspect-ratio:1}
+.gap.cell{justify-content:flex-start;background:none}.gap.cell div{width:86%;max-width:200px;aspect-ratio:1;margin-top:7%;border:2px dashed #766a58;border-radius:50%}
 .side{position:absolute;top:15%;bottom:15%;width:20%;touch-action:none;cursor:ns-resize}
 .side.vol{left:0}.side.oct{right:0}.side.none{pointer-events:none}
-.name{margin-top:8px;width:42px;height:42px;border-radius:50%;border-color:var(--c);color:var(--c);font-size:21px;line-height:1}
+.name{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;margin-top:8px;width:42px;height:42px;border-radius:50%;border-color:var(--c);color:var(--c);font-size:21px;line-height:1}
 .side.len{top:80%;bottom:0;left:21%;right:21%;width:auto;touch-action:pan-y;cursor:ew-resize}
 nav{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;padding:8px 8px 10px;border-top:1px solid #332e26;background:#1b1814}
 nav button{height:56px;font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
@@ -564,12 +566,12 @@ const TAIL=14;       // so lange dürfen Töne und Effektfahnen nachklingen
 let idleSince=null,engineId=0;
 const level=t=>t.vol*t.vol*1.8;
 function setup(t,begin){
-  const bus=ctx.createGain(),delay=ctx.createDelay(1),mute=ctx.createGain(),tone=ctx.createBiquadFilter(),drift=ctx.createGain(),pan=ctx.createStereoPanner(),xf=ctx.createGain();
+  const bus=ctx.createGain(),delay=ctx.createDelay(1),mute=ctx.createGain(),tone=ctx.createBiquadFilter(),drift=ctx.createGain(),pan=ctx.createStereoPanner(),xf=ctx.createGain(),pair=ctx.createGain();
   bus.gain.value=level(t);delay.delayTime.value=0;tone.type="lowpass";tone.Q.value=.5;tone.frequency.value=20000;
   const fx=chain(t.fx,mfx.input);
-  bus.connect(delay).connect(mute).connect(tone).connect(drift).connect(pan).connect(xf).connect(fx.input);
+  bus.connect(delay).connect(mute).connect(tone).connect(drift).connect(pan).connect(xf).connect(pair).connect(fx.input);
   const voices=(t.twin&&!synced(t)?[1,1.013]:[1]).map((ratio,i)=>({ratio,next:null,rep:0,cycles:[]}));
-  const r={bus,delay,mute,tone,drift,pan,xf,fx,voices,pending:[],begin:begin??ctx.currentTime+.05,held:null,
+  const r={bus,delay,mute,tone,drift,pan,xf,pair,fx,voices,pending:[],begin:begin??ctx.currentTime+.05,held:null,
     place:((Math.max(0,tracks.indexOf(t))%5)-2)*.25,seed:Math.random()*7,every:40+Math.random()*60};
   run.set(t.id,r);return r;
 }
@@ -738,6 +740,7 @@ function tick(){
   if(!playing||!ctx)return;
   syncAll();
   const now=ctx.currentTime;
+  pairs();
   for(const t of tracks)if(t.on)schedule(t,run.get(t.id)||setup(t));
   dying=dying.filter(d=>{if(now<d.until){schedule(d.t,d.r);return true}release(d.r);return false});
   if(busy()||dying.length)idleSince=null;
@@ -1077,12 +1080,110 @@ function ask(head_,text,yes,done){
 
 /* ===== Kreise ===== */
 function addCircle(t){
-  const c=circleCanvas(t),ring=ringBox(t,c),name=el("button",{className:"name",textContent:"⟲",ariaLabel:label(t)+" einstellen",onclick:()=>openBack(t)});
+  const c=circleCanvas(t),ring=ringBox(t,c),name=el("button",{className:"name",textContent:"⟲",ariaLabel:label(t)+" einstellen, lang drücken und ziehen verdoppelt"});
+  dragCopy(t,name);
   name.style.setProperty("--c",color(t));
   const cell=el("div",{className:"cell"},ring,name);
   t.view={c,cell};
   return cell;
 }
+/* ===== Kreis verdoppeln: Pfeilknopf lang drücken und ziehen ===== */
+const TWINS=new Map();            // id -> id, solange Original und Kopie deckungsgleich laufen
+const HALF=Math.SQRT1_2;
+const same=(a,b)=>{
+  if(!a.on||!b.on)return false;
+  const key=t=>JSON.stringify([t.instr,t.kind,t.period,t.sync,t.steps,t.beats,t.oct,t.vol,t.root,t.trim,t.twin,t.fx,t.notes]);
+  if(key(a)!==key(b))return false;
+  if(!ctx)return true;
+  const now=ctx.currentTime,vt=vnow(),x=playState(a,now,vt)[0],y=playState(b,now,vt)[0];
+  if(x==null||y==null)return true;
+  const d=Math.abs(x-y);return Math.min(d,1-d)*a.period<.04;
+};
+// laufen die zwei auseinander, kommt jeder langsam um 3 dB hoch: zusammen bleibt es gleich laut
+function pairs(){
+  for(const[x,y]of TWINS){
+    if(!TWINS.has(x))continue;
+    const a=tracks.find(t=>t.id===x),b=tracks.find(t=>t.id===y);
+    if(a&&b&&same(a,b))continue;
+    TWINS.delete(x);TWINS.delete(y);
+    for(const id of[x,y]){const r=run.get(id);if(r&&ctx)r.pair.gain.setTargetAtTime(1,ctx.currentTime,2)}
+  }
+}
+function duplicate(a,at){
+  const b=copy(a);b.id=Date.now()+"-d-"+Math.random();if(a.sc!==undefined)b.sc=a.sc;if(a.k!==undefined)b.k=a.k;
+  tracks.splice(at,0,b);
+  const ra=run.get(a.id);
+  if(a.on&&ra&&ctx){
+    // beide etwas leiser; solange sie deckungsgleich sind, zusätzlich je um 3 dB
+    const now=ctx.currentTime,vt=vnow();
+    a.vol=b.vol=a.vol*Math.pow(2,-.25);
+    const r=setup(b,ra.begin);r.place=ra.place;r.seed=ra.seed;r.every=ra.every;if(ra.sync!==undefined)r.sync=ra.sync;
+    r.voices=ra.voices.map(v=>{
+      const T=ra.held?(v.sync?ra.held.at:ra.held.vt):(v.sync?now:vt),soon=T+.05*(v.sync?1:clock.s);
+      return{...v,cycles:v.cycles.map(c=>{
+        const g=ctx.createGain(),f=lowpass(c.f.frequency.value,g),p=ctx.createStereoPanner();
+        g.gain.value=c.g.gain.value;p.pan.value=c.p.pan.value;g.connect(p).connect(r.bus);
+        const notes=c.notes===a.notes?b.notes:copy(c.notes);
+        return{start:c.start,len:c.len,notes,f,g,p,done:new Set(notes.filter(n=>c.start+(n.at%b.period)/b.period*c.len<soon))};
+      })};
+    });
+    r.pair.gain.value=HALF;
+    ra.bus.gain.setTargetAtTime(level(a),now,.5);ra.pair.gain.setTargetAtTime(HALF,now,.5);
+    TWINS.set(a.id,b.id);TWINS.set(b.id,a.id);
+  }else{b.on=false;if(a.on)b.on=true}
+  save();render();tick();
+  return b;
+}
+function dragCopy(t,handle){
+  let start=null,timer=0,lift=null,swallow=false;
+  const grid=$("grid");
+  const slide=(box,change)=>{ // die anderen Kreise weichen sichtbar aus
+    const old=new Map([...box.children].map(c=>[c,c.getBoundingClientRect()]));change();
+    for(const c of box.children){const a=old.get(c);if(!a)continue;const b=c.getBoundingClientRect(),x=a.left-b.left,y=a.top-b.top;
+      if(x||y)c.animate([{transform:`translate(${x}px,${y}px)`},{transform:"none"}],{duration:180,easing:"ease-out"})}
+  };
+  const place=()=>{
+    const{x,y,box,slot,own,ghost}=lift;
+    ghost.style.left=x-ghost.offsetWidth/2+"px";ghost.style.top=y-ghost.offsetHeight*.6+"px";
+    const o=own.getBoundingClientRect();
+    if(x>=o.left&&x<=o.right&&y>=o.top&&y<=o.bottom){if(slot.parentNode)slide(box,()=>slot.remove());ghost.style.opacity=.5;return}
+    ghost.style.opacity=.95;
+    const b=box.getBoundingClientRect(),cols=getComputedStyle(box).gridTemplateColumns.split(" ").length;
+    const col=Math.max(0,Math.min(cols-1,Math.floor((x-b.left)/(b.width/cols)))),row=Math.max(0,Math.floor((y-b.top)/(own.offsetHeight+6)));
+    const others=[...box.children].filter(c=>c!==slot),k=Math.min(others.length,row*cols+col);
+    if(slot.parentNode&&[...box.children].indexOf(slot)===k)return;
+    slide(box,()=>box.insertBefore(slot,others[k]||null));
+  };
+  const roll=()=>{if(!lift)return;const g=grid.getBoundingClientRect();
+    const v=lift.y<g.top+50?-7:lift.y>g.bottom-50?7:0;if(v){grid.scrollTop+=v;place()}
+    lift.ghost.firstChild.getContext("2d").clearRect(0,0,360,360);lift.ghost.firstChild.getContext("2d").drawImage(t.view.c,0,0);
+    lift.raf=requestAnimationFrame(roll)};
+  const begin=()=>{
+    const own=t.view.cell,box=own.parentNode,ghost=el("div",{className:"ghost"},el("canvas",{width:360,height:360}));
+    ghost.style.width=t.view.c.clientWidth+"px";document.body.append(ghost);
+    const slot=el("div",{className:"cell gap"},el("div"));slot.style.height=own.offsetHeight+"px";
+    lift={x:start.x,y:start.y,own,box,slot,ghost};swallow=true;navigator.vibrate&&navigator.vibrate(20);place();roll();
+  };
+  const end=drop=>{
+    clearTimeout(timer);start=null;if(!lift)return;
+    const{box,slot,ghost,raf}=lift,k=[...box.children].indexOf(slot);
+    cancelAnimationFrame(raf);ghost.remove();slot.remove();lift=null;
+    setTimeout(()=>swallow=false,50);
+    if(!drop||k<0)return;
+    const kin=tracks.filter(x=>isRhythm(x)===isRhythm(t));
+    duplicate(t,k<kin.length?tracks.indexOf(kin[k]):tracks.indexOf(kin[kin.length-1])+1);
+    toast("Kopie angelegt");
+  };
+  handle.onpointerdown=e=>{if(start)return;swallow=false;start={id:e.pointerId,x:e.clientX,y:e.clientY};try{handle.setPointerCapture(e.pointerId)}catch(x){}timer=setTimeout(begin,450)};
+  handle.onpointermove=e=>{if(!start||e.pointerId!==start.id)return;
+    if(lift){lift.x=e.clientX;lift.y=e.clientY;place()}else if(Math.hypot(e.clientX-start.x,e.clientY-start.y)>10){clearTimeout(timer);start=null}};
+  handle.onpointerup=e=>{if(start&&e.pointerId===start.id)end(true)};
+  handle.onpointercancel=e=>{if(start&&e.pointerId===start.id)end(false)};
+  handle.addEventListener("touchmove",e=>{if(lift)e.preventDefault()},{passive:false});
+  handle.oncontextmenu=e=>e.preventDefault();
+  handle.onclick=()=>{if(!swallow)openBack(t);swallow=false};
+}
+
 // Regler am Kreis: links Lautstärke, rechts Lage (Oktave), unten Loop-Länge
 const HUD=new WeakMap(),LEN=new WeakMap(); // kurz eingeblendeter Wert; Länge während des Ziehens
 const peek=(t,text,hold)=>HUD.set(t,{text,until:hold?Infinity:performance.now()+800});
