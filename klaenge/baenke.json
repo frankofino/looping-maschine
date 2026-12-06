@@ -1,0 +1,43 @@
+{
+ "baenke": [
+  {
+   "id": "flaechen",
+   "name": "Weiche Flächen",
+   "datei": "flaechen.json",
+   "info": "Streicher, Orgel, Horn, Flöte",
+   "mb": 1.2,
+   "ids": [
+    "streicher",
+    "orgel",
+    "horn",
+    "floete"
+   ]
+  },
+  {
+   "id": "weihnachten",
+   "name": "Weihnachtlich",
+   "datei": "weihnachten.json",
+   "info": "Glockenspiel, Röhrenglocken, Handglocken",
+   "mb": 0.8,
+   "ids": [
+    "glocken",
+    "roehren",
+    "handglocken"
+   ]
+  },
+  {
+   "id": "streicher-mehr",
+   "name": "Mehr Streicher",
+   "datei": "streicher-mehr.json",
+   "info": "Bratschen, Geige solo, Kontrabass, Tremolo, Pizzicato",
+   "mb": 1.3,
+   "ids": [
+    "bratschen",
+    "solovioline",
+    "kontrabass",
+    "tremolo",
+    "pizzicato"
+   ]
+  }
+ ]
+}
