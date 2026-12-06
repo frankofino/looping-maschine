@@ -177,6 +177,15 @@ nav button:disabled{opacity:.4}
 .pop>div{max-height:90vh;overflow:auto}
 .chips.keys{grid-template-columns:repeat(6,1fr)}
 @media (min-width:700px){#grid .cells{grid-template-columns:repeat(4,minmax(0,1fr))}#grid,header,nav,.sheet{max-width:760px;margin-left:auto;margin-right:auto;width:100%}}
+/* iPad und größer: Ringe über die ganze Breite, hoch 3 pro Reihe, quer 4 pro Reihe; Menüs bleiben in der Mitte */
+@media (min-width:700px) and (min-height:600px){
+  #grid,header,nav{max-width:none}
+  #grid{padding:0 14px 16px}
+  #grid .cells{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  #grid .ring,#grid .gap.cell div{max-width:none}
+  .sheet{max-width:760px}
+}
+@media (min-width:700px) and (min-height:600px) and (orientation:landscape){#grid .cells{grid-template-columns:repeat(4,minmax(0,1fr))}}
 html{background:#171512}
 .stage{flex:none;display:flex;justify-content:center;padding-bottom:6px;margin-bottom:8px;border-bottom:1px solid #3a342b}
 .stage .ring{width:auto;max-width:100%}
@@ -348,7 +357,7 @@ function env(t,att,hold,rel,peak,dest){
 }
 function osc(freq,t,end,dest,type="sine",harm){
   const o=ctx.createOscillator();if(harm)o.setPeriodicWave(ctx.createPeriodicWave(new Float32Array(harm.length+1),Float32Array.from([0,...harm])));else o.type=type;
-  o.frequency.value=freq;tune(o.detune);o.connect(dest);o.start(t);o.stop(end);return o;
+  o.frequency.value=freq;tune(o,o.frequency,freq);o.connect(dest);o.start(t);o.stop(end);return o;
 }
 const lowpass=(f,dest)=>{const n=ctx.createBiquadFilter();n.frequency.value=f;n.Q.value=.5;n.connect(dest);return n};
 /* Aufnahmen aus VCSL und VSCO 2 Community Edition (Versilian Studios, CC0), siehe github.com/sgossner */
@@ -367,7 +376,7 @@ async function loadBank(){
 function sampled(id,vol,att,sustain){
   return(m,t,d,out)=>{
     const z=(sounds[id]||[]).reduce((a,b)=>!a||Math.abs(b.m-m)<Math.abs(a.m-m)?b:a,null);if(!z)return;
-    const s=ctx.createBufferSource(),g=ctx.createGain();s.buffer=z.buf;s.playbackRate.value=Math.pow(2,(m-z.m)/12);tune(s.detune);
+    const s=ctx.createBufferSource(),g=ctx.createGain();s.buffer=z.buf;s.playbackRate.value=Math.pow(2,(m-z.m)/12);tune(s,s.playbackRate,s.playbackRate.value);
     const full=z.buf.duration/s.playbackRate.value,end=sustain?Math.min(full,att+d+1.4):full;
     g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol,t+att);
     if(sustain){g.gain.setValueAtTime(vol,t+Math.max(att,end-1.4));g.gain.linearRampToValueAtTime(0,t+end)}
@@ -515,7 +524,7 @@ function span(t,buf){
 }
 function playSample(t,note,when,out){
   const s=buffers.get(t.instr.slice(2));if(!s)return;
-  const src=ctx.createBufferSource(),g=ctx.createGain();src.buffer=s.buf;src.playbackRate.value=rateFor(t,note);tune(src.detune);
+  const src=ctx.createBufferSource(),g=ctx.createGain();src.buffer=s.buf;src.playbackRate.value=rateFor(t,note);tune(src,src.playbackRate,src.playbackRate.value);
   const[a,b]=span(t,s.buf),dur=Math.min((b-a)/src.playbackRate.value,12),f=Math.min(.02,dur/4);
   g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(s.gain,when+f);g.gain.setValueAtTime(s.gain,when+dur-f);g.gain.linearRampToValueAtTime(0,when+dur);
   src.connect(g).connect(out);src.start(when,a);src.stop(when+dur);
@@ -685,7 +694,13 @@ function ensure(){
 }
 const setVol=()=>{if(out)out.gain.value=Math.pow(settings.vol/100,2)*2};
 /* ===== Pitch, Mod und Automation ===== */
-const tune=p=>{if(pitchBus&&pitchBus.context===p.context)pitchBus.connect(p)}; // Stimme an den Tonhöhen-Bus hängen
+const CS=(innerWidth>=700&&innerHeight>=600)?2:1; // Zeichenschärfe der Kreise: auf dem iPad doppelt
+// Stimme an den Tonhöhen-Bus hängen: Cent werden über eine kleine Verstärkung auf Frequenz bzw. Abspielgeschwindigkeit gegeben (läuft in Safari sicher)
+const tune=(node,param,base)=>{
+  if(!pitchBus||pitchBus.context!==node.context)return;
+  const k=node.context.createGain();k.gain.value=base*Math.LN2/1200;pitchBus.connect(k);k.connect(param);
+  node.addEventListener("ended",()=>{try{pitchBus.disconnect(k);k.disconnect()}catch(e){}});
+};
 let pitchV=0; // -1 … 1, federt zurück; ±2 Halbtöne
 function setPitch(v){pitchV=Math.max(-1,Math.min(1,v));if(pitchSrc)pitchSrc.offset.setTargetAtTime(pitchV*200,ctx.currentTime,.03)}
 function applyMod(){if(vibDepth)vibDepth.gain.setTargetAtTime(Math.pow(settings.mod,1.5)*45,ctx.currentTime,.1)} // Vibrato bis ±45 Cent
@@ -1369,7 +1384,7 @@ function plusTap(kind){
 function drawRec(){
   const g=$("tapecv").getContext("2d"),rec=taping,done=rec?rec.n/rec.sr/TAPE_MAX:0;
   const line=(a,from,to,stroke,width)=>{const x=Math.cos(a),y=Math.sin(a);g.strokeStyle=stroke;g.lineWidth=width;g.beginPath();g.moveTo(x*from,y*from);g.lineTo(x*to,y*to);g.stroke()};
-  g.setTransform(1,0,0,1,180,180);g.clearRect(-180,-180,360,360);g.lineCap="round";
+  g.setTransform(CS,0,0,CS,180*CS,180*CS);g.clearRect(-180,-180,360,360);g.lineCap="round";
   g.strokeStyle=shade("b",.42);g.lineWidth=8;g.beginPath();g.arc(0,0,156,0,7);g.stroke();
   for(let i=0;i<BINS;i++){
     const f=i/BINS,a=f*2*Math.PI-Math.PI/2,filled=rec&&f<done,h=1.5+(filled?rec.env[i]*30:0);
@@ -1567,10 +1582,10 @@ function dragCopy(t,handle){
   };
   const roll=()=>{if(!lift)return;const g=grid.getBoundingClientRect();
     const v=lift.y<g.top+50?-7:lift.y>g.bottom-50?7:0;if(v){grid.scrollTop+=v;place()}
-    lift.ghost.firstChild.getContext("2d").clearRect(0,0,360,360);lift.ghost.firstChild.getContext("2d").drawImage(t.view.c,0,0);
+    lift.ghost.firstChild.getContext("2d").clearRect(0,0,360*CS,360*CS);lift.ghost.firstChild.getContext("2d").drawImage(t.view.c,0,0);
     lift.raf=requestAnimationFrame(roll)};
   const begin=()=>{
-    const own=t.view.cell,box=own.parentNode,ghost=el("div",{className:"ghost"},el("canvas",{width:360,height:360}));
+    const own=t.view.cell,box=own.parentNode,ghost=el("div",{className:"ghost"},el("canvas",{width:360*CS,height:360*CS}));
     ghost.style.width=t.view.c.clientWidth+"px";document.body.append(ghost);
     const slot=el("div",{className:"cell gap"},el("div"));slot.style.height=own.offsetHeight+"px";
     const o=box.getBoundingClientRect(),kin=siblings(t).filter(x=>x.view?.cell.parentNode===box).map(x=>{const r=x.view.cell.getBoundingClientRect();return{t:x,l:r.left-o.left,top:r.top-o.top,w:r.width,h:r.height}});
@@ -1669,7 +1684,7 @@ function ringBox(t,c,done){
 }
 // ein Kreis samt Gesten, für die Hauptansicht und die Rückseite
 function circleCanvas(t){
-  const c=el("canvas",{width:360,height:360,tabIndex:0});
+  const c=el("canvas",{width:360*CS,height:360*CS,tabIndex:0});
   c.setAttribute("role","button");c.setAttribute("aria-label",label(t));
   let d=null,hold;
   const polar=e=>{const b=c.getBoundingClientRect(),x=(e.clientX-b.left)/b.width*2-1,y=(e.clientY-b.top)/b.height*2-1;return[Math.hypot(x,y),((Math.atan2(y,x)+Math.PI/2)/(2*Math.PI)+1)%1]};
@@ -1719,7 +1734,7 @@ const siblings=t=>tracks.filter(x=>x!==t&&x.instr===t.instr&&kindOf(x)===kindOf(
 function drawCircle(t,c=t.view.c){
   const g=c.getContext("2d"),col=hueOf(t),r=run.get(t.id),now=ctx?ctx.currentTime:0,held=!!r?.held,on=t.on;
   const waiting=on&&r&&now<r.begin-.2&&(isRhythm(t)||synced(t));
-  g.setTransform(1,0,0,1,180,180);g.clearRect(-180,-180,360,360);
+  g.setTransform(CS,0,0,CS,180*CS,180*CS);g.clearRect(-180,-180,360,360);
   g.globalAlpha=waiting?(Math.sin(performance.now()/90)>0?1:.55):1;
   const w=wave(t),vt=vnow(),states=playState(t,now,vt),pos=states[0]??null,head=pos===null?-1:Math.floor(pos*BINS);
   const loud=head>=0&&!held?w[head]:0,R=158,IN=106,rad=d=>(d-90)*Math.PI/180;
@@ -2249,10 +2264,15 @@ function openRecorder(){
 const PADS={mood:["Stimmung","Dichte","Helligkeit",.5],filter:["Bewegter Filter","Stärke","Tempo",.37],chorus:["Chorus","Stärke","Tiefe",.3],
   rueck:["Rückwärts-Echo","Stärke","Wiederholungen",.43],granular:["Granular","Stärke","Helligkeit",1],echo:["Echo","Stärke","Wiederholungen",.5],
   raum:["Raum","Stärke","Helligkeit",1],schimmer:["Schimmerhall","Stärke","Länge",.44]};
+// Effektfelder: Mitte = Effekt aus. Waagrecht zählt der Abstand von der Mitte (Stärke), senkrecht ist die Mitte die Grundeinstellung des Effekts.
+const padStrength=x=>Math.min(1,Math.abs(x-.5)*2);
+const padParam=(y,p0)=>y<=.5?p0*(y/.5):p0+(1-p0)*((y-.5)/.5);
+const padY=(p,p0)=>p0>=.995?Math.min(.5,.5*p):(p<=p0?(p0>0?.5*p/p0:.5):.5+.5*(p-p0)/(1-p0));
 function applyPad(s){
   if(s.n==="mood"){setMood();return}
-  master[s.n]=s.x;settings.fx2[s.n]=s.y;
-  if(ctx){mfx.set(s.n,s.x);mfx.set2(s.n,s.y)}
+  const st=padStrength(s.x),pa=padParam(s.y,PADS[s.n][3]);
+  master[s.n]=st;settings.fx2[s.n]=pa;
+  if(ctx){mfx.set(s.n,st);mfx.set2(s.n,pa)}
 }
 const FXC={mood:"#78e3c6",echo:"#ff8f7a",chorus:"#f58be0",filter:"#b4e34f",granular:"#ffe066",raum:"#5fd4ff",rueck:"#9d8cff",schimmer:"#dcd6ff"}; // Farbe je Effekt
 function slotView(i){
@@ -2261,11 +2281,14 @@ function slotView(i){
     const v=settings.slots[i];box.replaceChildren();box.classList.toggle("full",!!v);box.classList.remove("held");box.onpointerdown=box.onpointermove=box.onpointerup=box.onpointercancel=null;box._place=null;
     if(!v){box.append(el("button",{className:"plus",textContent:"+",ariaLabel:"Effekt laden",onclick:()=>choose(i)}));return}
     box.style.setProperty("--c",FXC[v.n]||"#78e3c6");
-    if(v.n!=="mood"){v.x=master[v.n]||0;v.y=settings.fx2[v.n]??PADS[v.n][3]} // zeigt immer den wirklichen Stand
+    if(v.n!=="mood"){ // zeigt immer den wirklichen Stand; alte Presets: Stärke lag links=0, jetzt Mitte=0
+      const st=master[v.n]||0,p0=PADS[v.n][3];
+      if(typeof v.x!=="number"||Math.abs(padStrength(v.x)-st)>.01)v.x=.5+st/2;
+      v.y=padY(settings.fx2[v.n]??p0,p0)}
     const[name,x,y]=PADS[v.n],dot=el("div",{className:"dot"});
     const place=()=>{dot.style.left=v.x*100+"%";dot.style.top=(1-v.y)*100+"%"};place();box._place=place;
     const kx=v.n+".x",ky=v.n+".y";
-    box.append(el("span",{className:"t",textContent:name}),el("span",{className:"a",innerHTML:"↑ "+y+"<br>→ "+x,style:"left:8px;bottom:4px;line-height:1.25"}),
+    box.append(el("span",{className:"t",textContent:name}),el("span",{className:"a",innerHTML:"↑ "+y+"<br>"+(v.n==="mood"?"→ ":"↔ ")+x,style:"left:8px;bottom:4px;line-height:1.25"}),
       el("button",{className:"rm",textContent:"✕",ariaLabel:name+" entfernen",onclick:()=>{
         if(v.n!=="mood"){master[v.n]=0;delete settings.fx2[v.n];if(ctx){mfx.set(v.n,0);mfx.set2(v.n,PADS[v.n][3])}}
         settings.slots[i]=null;setMood();save();draw()}}),dot);
@@ -2280,7 +2303,7 @@ function slotView(i){
 function choose(i){
   const free=Object.keys(PADS).filter(id=>!settings.slots.some(s=>s?.n===id));
   const pop=popup(false,...free.map(id=>el("button",{style:"--c:"+FXC[id],onclick:()=>{
-    const slot=id==="mood"?{n:id,x:.5,y:.5}:{n:id,x:master[id]||.35,y:settings.fx2[id]??PADS[id][3]};
+    const slot=id==="mood"?{n:id,x:.5,y:.5}:{n:id,x:.5,y:.5};
     settings.slots[i]=slot;applyPad(slot);save();pop.remove();sheet.querySelectorAll(".slot")[i].draw();
   }},el("i"),PADS[id][0])));
   pop.classList.add("fx");
@@ -2495,7 +2518,7 @@ async function exportPage(){
 
 
 /* ===== Version, Hinweisleiste, Info ===== */
-const VERSION="v25";
+const VERSION="v26";
 function note(text,ms=5000,onTap){ // Hinweisleiste: ploppt oben ein und nach einer Weile von selbst wieder weg
   document.querySelector(".note")?.remove();
   const x=el("div",{className:"note",textContent:text,onclick:()=>{hide();onTap?.()}});
