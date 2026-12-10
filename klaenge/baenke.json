@@ -29,11 +29,9 @@
    "id": "streicher-mehr",
    "name": "Mehr Streicher",
    "datei": "streicher-mehr.json",
-   "info": "Bratschen, Geige solo, Kontrabass, Tremolo, Pizzicato",
-   "mb": 1.3,
+   "info": "Kontrabass, Tremolo, Pizzicato",
+   "mb": 0.7,
    "ids": [
-    "bratschen",
-    "solovioline",
     "kontrabass",
     "tremolo",
     "pizzicato"

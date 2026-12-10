@@ -190,7 +190,7 @@ nav button:disabled{opacity:.4}
   .sheet::before{content:"";position:absolute;z-index:-1;top:10px;bottom:10px;left:50%;width:min(760px,calc(100% - 20px));transform:translateX(-50%);background:var(--bg);border:1px solid #4a4339;border-radius:20px;box-shadow:0 10px 40px #000a}
   .sheet.docked{padding-bottom:18px}
   .sheet.docked::before{bottom:10px}
-  #grid .ring,#grid .gap.cell div{max-width:var(--rmax,none);margin-left:auto;margin-right:auto}
+  #grid .ring,#grid .gap.cell div,#plus svg,#plus canvas{max-width:var(--rmax,none);margin-left:auto;margin-right:auto}
   #restart{display:flex!important}
 }
 #restart{display:none;flex:none;width:44px;height:44px;border-radius:50%;align-items:center;justify-content:center;font-size:20px;padding:0}
@@ -374,7 +374,7 @@ const lowpass=(f,dest)=>{const n=ctx.createBiquadFilter();n.frequency.value=f;n.
    Neue Klänge = neue Set-Datei in den Ordner legen und in index.json eintragen; die App selbst bleibt unverändert.
    Eine eingebettete Bank (<script id="bank">, z. B. in der Datei "Mit meinen Samples speichern") hat Vorrang. */
 const sounds={},BANKDATA={instruments:{}},INSTR={};
-const RENAMED={epiano:"klavier"}; // entfernte Klänge: alte Loops und Presets nehmen den Ersatz
+const RENAMED={epiano:"klavier",cello:"solostreicher",bratschen:"solostreicher",solovioline:"solostreicher"}; // entfallene Klänge: alte Loops und Presets nehmen den Ersatz // entfernte Klänge: alte Loops und Presets nehmen den Ersatz
 const renameInstr=ts=>ts.forEach(t=>{if(RENAMED[t.instr])t.instr=RENAMED[t.instr]});
 async function readSets(){
   const emb=$("bank");
@@ -386,8 +386,9 @@ async function readSets(){
 async function addSet(set){
   const dec=new OfflineAudioContext(1,1,44100);
   for(const id in set.instruments||{}){
+    if(RENAMED[id])continue; // ersetzter Klang (z. B. Cello): nicht mehr anbieten
     const x=set.instruments[id];BANKDATA.instruments[id]=x;
-    INSTR[id]={label:x.label||id,play:sampled(id,x.vol??.7,x.att??.01,!!x.sustain,x.shift||0)};
+    INSTR[id]={label:x.label||id,play:sampled(id,x.vol??.7,x.att??.01,!!x.sustain,x.shift||0,x.top||0)};
     sounds[id]=[];
     for(const m in x.notes){
       const bytes=Uint8Array.from(atob(x.notes[m]),c=>c.charCodeAt(0));
@@ -440,7 +441,7 @@ async function openBanks(){
   const draw=()=>{
     page.replaceChildren(
       hint("Hier lädst du Klangbänke. Eigene Aufnahmen und Samples kommen weiterhin unter Samples."),
-      row("Grundstock","Klavier, Harfe, Cello, Klarinette, Vibraphon, Kalimba"));
+      row("Grundstock","Klavier, Harfe, Solostreicher, Klarinette, Vibraphon, Kalimba"));
     const ids=new Set(have.map(x=>x.id));
     for(const b of cat||[]){
       const on=ids.has(b.id);
@@ -470,9 +471,9 @@ async function openBanks(){
   }
 }
 // nächstgelegene Aufnahme nehmen und nur wenig umstimmen
-function sampled(id,vol,att,sustain,shift=0){ // shift: Halbtöne, um die der Klang gegenüber der Lage tiefer (minus) oder höher liegt
+function sampled(id,vol,att,sustain,shift=0,top=0){ // shift: Halbtöne, um die der Klang gegenüber der Lage tiefer (minus) oder höher liegt; top: höchster Ton, darüber spielt er eine Oktave tiefer (Aufnahmen klingen weit hinaufgestimmt kratzig)
   return(m,t,d,out)=>{
-    m+=shift;
+    m+=shift;if(top)while(m>top)m-=12;
     const z=(sounds[id]||[]).reduce((a,b)=>!a||Math.abs(b.m-m)<Math.abs(a.m-m)?b:a,null);if(!z)return;
     const s=ctx.createBufferSource(),g=ctx.createGain();s.buffer=z.buf;s.playbackRate.value=Math.pow(2,(m-z.m)/12);tune(s,s.playbackRate,s.playbackRate.value);
     const full=z.buf.duration/s.playbackRate.value,end=sustain?Math.min(full,att+d+1.4):full;
@@ -861,6 +862,14 @@ let dying=[];        // beim Überblenden: Spuren, die noch ausklingend weitersp
 const TAIL=14;       // so lange dürfen Töne und Effektfahnen nachklingen
 let idleSince=null,engineId=0;
 const level=t=>t.vol*t.vol*1.8;
+// Wie stark Effekte (Drift, Verblassen, Zerfall) die Lautstärke gerade drücken: 1 = unberührt. Weitere Effekte (Oktave, Takt) können hier später ihren Anteil ergänzen.
+function volFactor(t){
+  const r=run.get(t.id);if(!r||!ctx||!t.on)return 1;
+  let f=r.drift?r.drift.gain.value:1;
+  if(isTape(t)){const l=r.loop;if(l){const rounds=Math.max(0,Math.floor((ctx.currentTime-l.born)/l.len)),k=(t.decay||0)/100;f*=Math.max(.35,Math.pow(1-k*.2,rounds))}}
+  else if(!isRhythm(t)){const v=r.voices[0];if(v){const T=v.sync?ctx.currentTime:vnow(),q=v.cycles.filter(x=>x.start<=T).pop();if(q)f*=q.g.gain.value}}
+  return Math.max(0,Math.min(1,f));
+}
 function setup(t,begin){
   const bus=ctx.createGain(),delay=ctx.createDelay(1),mute=ctx.createGain(),tone=ctx.createBiquadFilter(),drift=ctx.createGain(),pan=ctx.createStereoPanner(),xf=ctx.createGain(),pair=ctx.createGain();
   bus.gain.value=level(t);delay.delayTime.value=0;tone.type="lowpass";tone.Q.value=.5;tone.frequency.value=20000;
@@ -1492,6 +1501,7 @@ function tapeCancel(){
   plusState("pick");
 }
 function plusInit(){
+  $("tapecv").width=$("tapecv").height=360*CS; // gleiche Auflösung wie die Ringe, sonst zeichnet das iPad zu groß
   PLUS.querySelectorAll("[data-kind]").forEach(p=>{
     p.onclick=()=>plusTap(p.dataset.kind);
     p.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();plusTap(p.dataset.kind)}};
@@ -1507,7 +1517,7 @@ function catchUp(a,b){
   if(isRhythm(a)){if(b.trim)a.trim=[...b.trim];else delete a.trim;a.beatsAuto=false;fitRhythm(a);a.beats=beatsOf(b);a.beatsAuto=b.beatsAuto;syncAll();save();tick();return}
   if(isTape(a)){ // Länge und Stellung übernehmen, Tempo und Richtung bleiben (keine Tonhöhenänderung)
     if(b.trim)a.trim=[...b.trim];else delete a.trim;
-    if(ra?.loop&&rb?.loop){ra.loop.t0=rb.loop.t0;ra.loop.len=rb.loop.len;ra.loop.key="";ra.soft=.6}
+    if(ra?.loop&&rb?.loop){ra.loop.len=rb.loop.len;ra.loop.key="";ra.soft=.6;GLIDE.set(a.id,{tape:true,to:b.id,e:null,at:0})} // nicht springen: das Band läuft ein wenig schneller oder langsamer, bis es wieder deckungsgleich ist
     save();tick();return;
   }
   if(synced(b)||synced(a)){
@@ -1519,11 +1529,23 @@ function catchUp(a,b){
   if(!a.on||!ra){scaleNotes(a,b.period);save();return}
   GLIDE.set(a.id,{to:b.id,until:vnow()+Math.min(40,2.5*b.period),e:null});tick();
 }
+function tapeGlide(a,b,ra,rb,gl){
+  const la=ra.loop,lb=rb?.loop;if(!la||!lb){GLIDE.delete(a.id);return}
+  if(la.key==="")return; // wartet, bis das Band neu aufgebaut ist
+  const now=ctx.currentTime,dt=gl.at?Math.min(.2,now-gl.at):0;gl.at=now;
+  const ph=l=>((((now-l.t0)/l.len)%1)+1)%1;
+  let e=ph(lb)-ph(la);e-=Math.round(e-(gl.e??0));gl.e=e;
+  const base=Math.pow(2,a.oct-4);
+  if(Math.abs(e)<.004){la.src.playbackRate.setTargetAtTime(base,now,.05);GLIDE.delete(a.id);toast("Eingefangen");return}
+  const m=1+Math.max(-.1,Math.min(.1,e*5));
+  la.src.playbackRate.setTargetAtTime(base*m,now,.03);la.t0-=(m-1)*dt;
+}
 function glideStep(){
   for(const[id,gl]of GLIDE){
     const a=tracks.find(t=>t.id===id),b=tracks.find(t=>t.id===gl.to),ra=a&&run.get(a.id);
     if(!a||!b||!a.on||!ra){GLIDE.delete(id);continue}
     if(ra.held)continue;
+    if(gl.tape){tapeGlide(a,b,ra,run.get(b.id),gl);continue}
     const vt=vnow(),va=ra.voices[0],at=va.cycles.map(c=>c.start<=vt).lastIndexOf(true);if(at<0)continue;
     const qa=va.cycles[at],L=b.period,part=q=>((((vt-q.start)/q.len)%1)+1)%1,phiA=part(qa);
     const qb=run.get(b.id)?.voices[0].cycles.filter(c=>c.start<=vt).pop(),phiB=qb?part(qb):null;
@@ -1742,7 +1764,8 @@ function middle(g,t,col,held){
   g.restore();
 }
 const setVolume=(t,v)=>{t.vol=Math.max(0,Math.min(1,v));const r=run.get(t.id);if(r&&ctx)glide(r.bus.gain,level(t));save()};
-const setOct=(t,v)=>{v=Math.max(isTape(t)?3:2,Math.min(isTape(t)?5:6,Math.round(v)));if(v!==t.oct){t.oct=v;save();if(isTape(t))tick()}};
+const setOct=(t,v,fine)=>{v=Math.max(isTape(t)?3:2,Math.min(isTape(t)?5:6,fine?Math.round(v*100)/100:Math.round(v)));if(v!==t.oct){t.oct=v;save();if(isTape(t)&&!fine)tick()}};
+const octText=t=>isTape(t)?(SPEED[t.oct]||num(Math.pow(2,t.oct-4),2)+" ×"):"Oktave "+(Number.isInteger(t.oct)?t.oct:num(t.oct,2));
 function lengthSide(t,done,c){
   const s=el("div",{className:"side len",tabIndex:0});
   s.setAttribute("role","slider");s.setAttribute("aria-label","Loop-Länge "+label(t));
@@ -1760,13 +1783,16 @@ function lengthSide(t,done,c){
 function side(t,kind,done,c){
   const vol=kind==="vol",s=el("div",{className:"side "+kind,tabIndex:0});
   s.setAttribute("role","slider");s.setAttribute("aria-label",(vol?"Lautstärke ":"Lage ")+label(t));s.setAttribute("aria-orientation","vertical");
-  const get=()=>vol?t.vol:t.oct,set=(v,hold)=>{(vol?setVolume:setOct)(t,v);peek(t,vol?Math.round(t.vol*100)+" %":isTape(t)?SPEED[t.oct]:"Oktave "+t.oct,hold);done&&done(kind)};
-  let d=null;
-  s.onpointerdown=e=>{if(d)return;d={id:e.pointerId,x:e.clientX,y:e.clientY,v:get(),moved:false};try{s.setPointerCapture(e.pointerId)}catch(x){}};
-  s.onpointermove=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved&&Math.hypot(e.clientX-d.x,e.clientY-d.y)<=8)return;d.moved=true;
+  const get=()=>vol?t.vol:t.oct,set=(v,hold)=>{vol?setVolume(t,v):setOct(t,v,d&&d.fine);peek(t,vol?Math.round(t.vol*100)+" %":octText(t),hold);done&&done(kind)};
+  let d=null,fineTimer;
+  const end=()=>{clearTimeout(fineTimer);if(d&&d.fine&&isTape(t))tick()};
+  s.onpointerdown=e=>{if(d)return;d={id:e.pointerId,x:e.clientX,y:e.clientY,v:get(),moved:false,fine:false};try{s.setPointerCapture(e.pointerId)}catch(x){}
+    // lange halten: der Anfasser verlässt das Raster, die Oktave wird stufenlos
+    if(!vol&&!isRhythm(t)){clearTimeout(fineTimer);fineTimer=setTimeout(()=>{if(d&&!d.moved){d.fine=true;navigator.vibrate&&navigator.vibrate(20);peek(t,"stufenlos",true)}},420)}};
+  s.onpointermove=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved&&Math.hypot(e.clientX-d.x,e.clientY-d.y)<=8)return;d.moved=true;clearTimeout(fineTimer);
     const f=(d.y-e.clientY)/Math.max(60,s.clientHeight);set(d.v+f*(vol?1:4),true)};
-  s.onpointerup=e=>{if(!d||e.pointerId!==d.id)return;if(!d.moved){c.tap(e);done&&done("tap")}else unpeek(t);d=null};
-  s.onpointercancel=e=>{if(d&&e.pointerId===d.id){unpeek(t);d=null}};
+  s.onpointerup=e=>{if(!d||e.pointerId!==d.id)return;end();if(!d.moved){if(d.fine)unpeek(t);else{c.tap(e);done&&done("tap")}}else unpeek(t);d=null};
+  s.onpointercancel=e=>{if(d&&e.pointerId===d.id){end();unpeek(t);d=null}};
   s.onkeydown=e=>{const k={ArrowUp:1,ArrowDown:-1}[e.key];if(k){e.preventDefault();set(get()+k*(vol?.05:1))}};
   return s;
 }
@@ -1840,15 +1866,19 @@ function drawCircle(t,c=t.view.c){
   }
   // Ringbogen-Felder: links Lautstärke, rechts Lage bzw. Tempo, unten Länge in acht Stücken
   const sector=(a,b,f)=>{if(!on||b<=a)return;g.fillStyle=shade(col,f);g.beginPath();g.arc(0,0,R,rad(a),rad(b));g.arc(0,0,IN,rad(b),rad(a),true);g.closePath();g.fill()};
-  const tick=a=>{ // Anfasser: Strich bis zum Ring, am Ende ein kleines Dreieck (Spitze nach innen)
+  const tick=(a,red)=>{ // Anfasser: Strich bis zum Ring, am Ende ein kleines Dreieck (Spitze nach innen); rot = ein Effekt verstellt ihn gerade
     if(!on){line(rad(a),IN,168,shade(col,0,.75),1.5);return}
-    line(rad(a),IN,R+3,pale(col),4);
+    const hi=red?"#ff7b6b":pale(col);
+    line(rad(a),IN,R+3,hi,4);
     const ca=Math.cos(rad(a)),sa=Math.sin(rad(a)),nx=-sa,ny=ca,ap=R+4,bs=R+19,w=10.5;
     g.beginPath();g.moveTo(ca*ap,sa*ap);g.lineTo(ca*bs+nx*w,sa*bs+ny*w);g.lineTo(ca*bs-nx*w,sa*bs-ny*w);g.closePath();
-    g.fillStyle=pale(col);g.fill();g.lineWidth=2;g.lineJoin="round";g.strokeStyle=shade(col,.55);g.stroke();
+    g.fillStyle=hi;g.fill();g.lineWidth=2;g.lineJoin="round";g.strokeStyle=red?"#8f2a22":shade(col,.55);g.stroke();
   };
   const vol=Math.max(0,Math.min(1,t.vol));
-  sector(231,309,.1);sector(231,231+78*vol,.27);tick(231+78*vol);
+  const veff=on?vol*Math.sqrt(volFactor(t)):vol,pushed=on&&veff<vol-.006;
+  sector(231,309,.1);
+  if(pushed){sector(231,231+78*vol,.17);sector(231,231+78*veff,.27);line(rad(231+78*vol),IN,R+3,"rgba(255,255,255,.4)",2);tick(231+78*veff,true)}
+  else{sector(231,231+78*vol,.27);tick(231+78*vol)}
   if(!isRhythm(t)){
     const right=Math.max(0,Math.min(1,isTape(t)?(t.oct-2.5)/3:(t.oct-1)/5)),len=lenNow(t);
     sector(51,129,.1);sector(129-78*right,129,.27);tick(129-78*right);
@@ -1868,14 +1898,17 @@ function drawCircle(t,c=t.view.c){
   if(!isLoop(t)&&!isEmpty(t))t.notes.forEach(n=>{const f=(n.at%t.period)/t.period,mute=on&&SKIP.has(n)&&now<SKIP.get(n)+.8;
     if(on)dot(f,9,mute?shade(col,.4):pale(col),shade(col,.55));else dot(f,9,"#171512",shade(col,0,.7),2)});
   // Geschwister laufen blass mit: so sieht man den Abstand
-  for(const s of siblings(t)){const p=playState(s,now,vt)[0];if(p!=null)dot(p,8,null,on?"rgba(255,255,255,.75)":shade(col,0,.5),2.5)}
+  const hunt_=GLIDE.get(t.id);
+  for(const s of siblings(t)){const p=playState(s,now,vt)[0];if(p==null)continue;
+    if(hunt_&&hunt_.to===s.id){const lit=Math.sin(performance.now()/120)>0;dot(p,lit?11:9,lit?"#fff":null,"rgba(255,255,255,.95)",3.5)} // der andere Loop blinkt: dem wird gerade nachgelaufen
+    else dot(p,8,null,on?"rgba(255,255,255,.75)":shade(col,0,.5),2.5)}
   states.forEach((p,i)=>{if(p==null)return;line(p*2*Math.PI-Math.PI/2,IN,R,shade(col,.85),5);dot(p,11,i?pale(col):"#fff",shade(col,.85))});
   middle(g,t,col,held); // die Beschriftung liegt immer ganz vorne
   if(held){g.fillStyle=shade(col,.85);g.fillRect(-16,-18,11,36);g.fillRect(6,-18,11,36);g.strokeStyle=shade(col,.85);g.lineWidth=5;g.beginPath();g.arc(0,0,60,0,7);g.stroke()}
   if(c.sides){const[v,o,l]=c.sides,beat_=isRhythm(t),state=[t.vol,t.oct,beat_,t.period].join();if(c.sideState!==state){c.sideState=state;
     o.classList.toggle("none",beat_);o.tabIndex=beat_?-1:0;l.classList.toggle("none",beat_);l.tabIndex=beat_?-1:0;
     if(!beat_)l.setAttribute("aria-valuetext",lenText(t,lenNow(t)));
-    v.setAttribute("aria-valuetext",Math.round(t.vol*100)+" %");o.setAttribute("aria-valuetext",isTape(t)?"Tempo "+SPEED[t.oct]:"Oktave "+t.oct)}}
+    v.setAttribute("aria-valuetext",Math.round(t.vol*100)+" %");o.setAttribute("aria-valuetext",octText(t))}}
 }
 let navKey="";
 function nav(){
@@ -2019,6 +2052,7 @@ const PAGES={
       for(let m=36;m<=84;m++)tune.append(el("option",{value:m,textContent:noteName(m)}));tune.value=t.root;
       const note=hint("Läuft ungestimmt, kann sich reiben."),say=()=>note.hidden=!(t.root===0||(t.root===-1&&!found));say();
       tune.ariaLabel="Welcher Ton ist auf der Aufnahme?";kids.push(secHead("Stimmung",tune),note);
+      kids.push(el("button",{className:"btn",textContent:"⟲ Eine Umdrehung = ganzes Sample",onclick:()=>{if(oneTurn(t)){drop(t);save();tick();render();openBack(t,"Klang");toast("Eine Umdrehung")}}}));
     }
     return[...kids,el("div",{className:"grow"}),isSample?el("div",{className:"two"},el("button",{className:"btn",textContent:"▶ Vergleich",onclick:()=>compare(t)}),delButton(t)):delButton(t)];
   },
@@ -2161,11 +2195,20 @@ function openSamples(){
     hint("Name = vorhören · ＋ = neuer Kreis · farbig = in Benutzung")));
   redraw();
 }
+// Ein Sample pro Umdrehung: ein Punkt am Anfang, die Umlaufzeit ist genau so lang wie das Sample
+function oneTurn(t){
+  const x=buffers.get(t.instr.slice(2));if(!x||isLoop(t))return false;
+  setSync(t,false);t.twin=false;
+  t.notes=[{at:0,deg:0,d:1}];t.count=1;t.manual=true;t.tones=false;
+  const[a,b]=span(t,x.buf),rate=rateFor(t,t.notes[0]);
+  t.period=+Math.max(1,Math.min(60,Math.min(12,b-a)/rate)).toFixed(2);
+  return true;
+}
 async function newSampleCircle(name,rhythm=meta[name]?.rhythm){
   await decode(name);if(!buffers.has(name))return null;
   const t=newTrack("s:"+name,+rnd(15,45).toFixed(1),4,tracks.length);t.on=false;
   if(meta[name]?.trim)t.trim=[...meta[name].trim];
-  if(rhythm)setKind(t,"rhythm");
+  if(rhythm)setKind(t,"rhythm");else oneTurn(t); // Klang-Samples laufen zunächst genau eine Umdrehung lang
   tracks.push(t);save();render();return t;
 }
 // Zuschneiden direkt aus der Liste
@@ -2626,7 +2669,7 @@ async function exportPage(){
 
 
 /* ===== Version, Hinweisleiste, Info ===== */
-const VERSION="v28";
+const VERSION="v29";
 function note(text,ms=5000,onTap){ // Hinweisleiste: ploppt oben ein und nach einer Weile von selbst wieder weg
   document.querySelector(".note")?.remove();
   const x=el("div",{className:"note",textContent:text,onclick:()=>{hide();onTap?.()}});

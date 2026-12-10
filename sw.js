@@ -1,4 +1,4 @@
-const CACHE="looping-4bc03fc0d6",FILES=["./","index.html","manifest.webmanifest","icon-180.png","icon-192.png","icon-512.png"];
+const CACHE="looping-15a3be1420",FILES=["./","index.html","manifest.webmanifest","icon-180.png","icon-192.png","icon-512.png"];
 self.addEventListener("install",e=>e.waitUntil(caches.open(CACHE).then(async c=>{
   await c.addAll(FILES.map(f=>new Request(f,{cache:"reload"})));
   // Klangbank gleich mit ablegen, damit sie auch ohne Netz da ist
